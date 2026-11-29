@@ -1,0 +1,776 @@
+import crypto from 'crypto';
+import { Router } from 'express';
+import type {
+  CommercialSnapshot,
+  DiscountCoupon,
+  Order,
+  OrderLineItem,
+  PaymentMethod,
+  RefundRequest,
+} from '../../src/types';
+import {
+  convertUsdAmount,
+  isSupportedCurrencyCode,
+  resolveCurrency,
+} from '../../src/utils/currency';
+import { hasActiveOrgAccess, requireAuth, type AuthedRequest } from '../middleware/auth';
+import { buildAppEnforcementPayload, provisionEntitlementsForOrder } from '../services/entitlements';
+import { appendAuditLog, generateId, getState, sanitizeUser, saveState } from '../store';
+import { sanitizePublicRelease } from '../utils/installers';
+
+export const portalRoutes = Router();
+
+portalRoutes.get('/api/v1/portal/overview', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  if (!user) {
+    res.status(404).json({ error: 'Customer account not found.' });
+    return;
+  }
+  const rawOrg = user.organizationId
+    ? state.organizations.find((o) => o.id === user.organizationId) ?? null
+    : null;
+  const org = rawOrg && hasActiveOrgAccess(rawOrg, user) ? rawOrg : null;
+
+  const orders = state.orders.filter((o) =>
+    org ? o.organizationId === org.id : !user.organizationId && o.accountId === user.id,
+  );
+  const subscriptions = state.subscriptions.filter((s) =>
+    org ? s.organizationId === org.id : !user.organizationId && s.accountId === user.id,
+  );
+  const licenses = state.licenses.filter((l) =>
+    org ? l.organizationId === org.id : !user.organizationId && l.accountId === user.id,
+  );
+  const refunds = state.refundRequests.filter(
+    (r) => (!user.organizationId && r.accountId === user.id) || (org && orders.some((o) => o.id === r.orderId)),
+  );
+  const tickets = state.supportTickets.filter((t) =>
+    org ? t.organizationId === org.id : !user.organizationId && t.accountId === user.id,
+  );
+  const sessions = state.sessionsByUser[user.id] ?? [];
+
+  let scopedOrg = org;
+  if (org && user.role === 'ORG_ADMIN') {
+    const memberRecord = org.members.find((m) => m.userId === user.id);
+    const branchId = memberRecord?.branchId;
+    scopedOrg = {
+      ...org,
+      activityLogs: org.activityLogs.filter((a) => !a.scopeBranchId || a.scopeBranchId === branchId),
+    };
+  }
+
+  res.json({
+    user: sanitizeUser(user),
+    organization: scopedOrg,
+    orders,
+    subscriptions,
+    licenses,
+    refunds,
+    tickets,
+    sessions,
+    releases: state.releases.map(sanitizePublicRelease),
+    taxConfig: state.taxConfig,
+    publicBanner: state.publicBanner,
+    knowledgeBase: state.knowledgeBase.filter((k) => k.published),
+  });
+});
+
+portalRoutes.post('/api/v1/orders', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  if (!user) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  const { items, paymentMethod, bankReference, idempotencyKey, couponCode, displayCurrency } = req.body as {
+    items?: Array<{ productId: string; packageId: string; quantitySeats?: number }>;
+    paymentMethod?: PaymentMethod;
+    bankReference?: unknown;
+    idempotencyKey?: unknown;
+    couponCode?: unknown;
+    displayCurrency?: unknown;
+  };
+
+  if (!items || !Array.isArray(items) || items.length === 0 || items.length > 20) {
+    res.status(400).json({ error: 'Provide between 1 and 20 software packages in your order.' });
+    return;
+  }
+  if (!paymentMethod || !['GATEWAY', 'DIRECT_MERCHANT', 'MANUAL_BANK'].includes(paymentMethod)) {
+    res.status(400).json({ error: 'Valid payment method is required.' });
+    return;
+  }
+  if (paymentMethod === 'MANUAL_BANK' && (typeof bankReference !== 'string' || bankReference.trim().length < 5)) {
+    res.status(400).json({ error: 'Bank transfer reference number is required for manual bank transfer.' });
+    return;
+  }
+
+  const idem =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 64)
+      : generateId('idem');
+  const existing = state.orders.find((o) => o.idempotencyKey === idem && o.accountId === user.id);
+  if (existing) {
+    res.json({ order: existing, deduplicated: true });
+    return;
+  }
+
+  if (user.accountType === 'ORGANIZATION') {
+    const org = state.organizations.find((o) => o.id === user.organizationId);
+    if (user.role !== 'ORG_CEO' || !org || !hasActiveOrgAccess(org, user)) {
+      res.status(403).json({ error: 'Only an active Organization CEO may authorize organization purchases.' });
+      return;
+    }
+  }
+
+  const orderItems: OrderLineItem[] = [];
+  let subtotalUsd = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const rawItem of items) {
+    if (!rawItem || typeof rawItem.productId !== 'string' || typeof rawItem.packageId !== 'string') {
+      res.status(400).json({ error: 'Invalid cart item payload.' });
+      return;
+    }
+    const product = state.products.find((p) => p.id === rawItem.productId);
+    const pkg = product?.packages.find((pk) => pk.id === rawItem.packageId);
+    if (!product || !pkg) {
+      res.status(400).json({ error: 'Invalid product or package selection.' });
+      return;
+    }
+    const snapshot: CommercialSnapshot = {
+      productName: product.name,
+      packageName: pkg.name,
+      billingType: pkg.billingType,
+      billingCycle: pkg.billingCycle,
+      priceUsd: pkg.priceUsd,
+      deviceLimit: pkg.deviceLimit,
+      userSeatLimit: pkg.userSeatLimit,
+      offlineGraceDays: pkg.offlineGraceDays,
+      features: [...pkg.features],
+      refundPolicySummary: '14-day policy-based refund subject to Super Admin review',
+      capturedAt: nowIso,
+    };
+    subtotalUsd += pkg.priceUsd;
+    orderItems.push({
+      id: generateId('itm'),
+      productId: product.id,
+      packageId: pkg.id,
+      quantitySeats: pkg.userSeatLimit,
+      commercialSnapshot: snapshot,
+    });
+  }
+
+  subtotalUsd = Number(subtotalUsd.toFixed(2));
+  let appliedCoupon: DiscountCoupon | undefined;
+  let discountUsd = 0;
+  const normalizedCoupon = typeof couponCode === 'string' ? couponCode.trim().toUpperCase() : '';
+  if (normalizedCoupon) {
+    const found = state.coupons.find((c) => c.code === normalizedCoupon);
+    if (!found || !found.active || (found.maxUses !== undefined && found.usedCount >= found.maxUses)) {
+      res.status(400).json({ error: 'Promo code is invalid, inactive, or has reached its usage limit.' });
+      return;
+    }
+    appliedCoupon = found;
+    discountUsd = Number(((subtotalUsd * found.discountPercent) / 100).toFixed(2));
+  }
+
+  const taxableAmount = Math.max(0, Number((subtotalUsd - discountUsd).toFixed(2)));
+  const taxApplied = state.taxConfig.enabled && state.taxConfig.ratePercent > 0;
+  const taxUsd = taxApplied
+    ? Number(((taxableAmount * state.taxConfig.ratePercent) / 100).toFixed(2))
+    : 0;
+  const totalUsd = Number((taxableAmount + taxUsd).toFixed(2));
+
+  const rawCur = typeof displayCurrency === 'string' ? displayCurrency.trim().toUpperCase() : 'USD';
+  const curMeta = isSupportedCurrencyCode(rawCur) ? resolveCurrency(rawCur) : resolveCurrency('USD');
+  const displayTotal = convertUsdAmount(totalUsd, curMeta.code);
+
+  if (appliedCoupon) {
+    appliedCoupon.usedCount += 1;
+  }
+
+  const isManual = paymentMethod === 'MANUAL_BANK';
+  const order: Order = {
+    id: generateId('ord'),
+    orderNumber: `ORD-2026-${crypto.randomInt(1200, 9999)}`,
+    accountId: user.id,
+    organizationId: user.organizationId,
+    items: orderItems,
+    subtotalUsd,
+    discountCode: appliedCoupon ? appliedCoupon.code : undefined,
+    discountUsd: discountUsd > 0 ? discountUsd : undefined,
+    taxLabel: taxApplied ? state.taxConfig.label : undefined,
+    taxPercent: taxApplied ? state.taxConfig.ratePercent : undefined,
+    taxUsd: taxUsd > 0 ? taxUsd : undefined,
+    totalUsd,
+    displayCurrency: curMeta.code,
+    displayCurrencySymbol: curMeta.symbol,
+    displayTotal,
+    displayRateUsed: curMeta.rateFromUsd,
+    paymentMethod,
+    bankReference: isManual && typeof bankReference === 'string' ? bankReference.trim().slice(0, 64) : undefined,
+    status: isManual ? 'PENDING_VERIFICATION' : 'CONFIRMED',
+    idempotencyKey: idem,
+    createdAt: nowIso,
+    verifiedAt: isManual ? undefined : nowIso,
+    verifiedBy: isManual
+      ? undefined
+      : `${paymentMethod === 'GATEWAY' ? 'Payment Gateway' : 'Direct Merchant API'} (Server-Verified)`,
+  };
+
+  state.orders.unshift(order);
+
+  if (!isManual) {
+    provisionEntitlementsForOrder(order, user.fullName);
+  } else {
+    appendAuditLog(state, {
+      actorId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'MANUAL_PAYMENT_SUBMITTED',
+      targetType: 'ORDER',
+      targetId: order.id,
+      summary: `Manual bank transfer ${order.orderNumber} ($${order.totalUsd} / ${curMeta.symbol}${displayTotal} ${curMeta.code}) queued as PENDING_VERIFICATION (Ref: ${order.bankReference}).`,
+    });
+  }
+
+  saveState(state);
+  res.status(201).json({ order, deduplicated: false });
+});
+
+portalRoutes.post('/api/v1/subscriptions/:id/toggle-autorenew', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  const sub = state.subscriptions.find((s) => s.id === req.params.id);
+  if (!user || !sub) {
+    res.status(404).json({ error: 'Subscription not found.' });
+    return;
+  }
+  const subOrg = sub.organizationId ? state.organizations.find((o) => o.id === sub.organizationId) : undefined;
+  const isPersonalOwner = !sub.organizationId && sub.accountId === user.id;
+  const isActiveOrgMember = Boolean(subOrg && hasActiveOrgAccess(subOrg, user));
+  if (!isPersonalOwner && !isActiveOrgMember) {
+    res.status(403).json({ error: 'Tenant access denied.' });
+    return;
+  }
+  if (sub.billingType === 'LIFETIME') {
+    res.status(400).json({ error: 'Lifetime licenses do not have recurring auto-renewal.' });
+    return;
+  }
+  sub.autoRenew = !sub.autoRenew;
+  appendAuditLog(state, {
+    actorId: user.id,
+    actorName: user.fullName,
+    actorRole: user.role,
+    action: 'SUBSCRIPTION_AUTORENEW_UPDATED',
+    targetType: 'SUBSCRIPTION',
+    targetId: sub.id,
+    summary: `Set auto-renewal to ${sub.autoRenew ? 'Enabled' : 'Disabled'} for ${sub.productName}.`,
+  });
+  saveState(state);
+  res.json({ subscription: sub });
+});
+
+portalRoutes.post('/api/v1/subscriptions/:id/change-plan', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  const sub = state.subscriptions.find((s) => s.id === req.params.id);
+  if (!user || !sub) {
+    res.status(404).json({ error: 'Subscription not found.' });
+    return;
+  }
+  const subOrg = sub.organizationId ? state.organizations.find((o) => o.id === sub.organizationId) : undefined;
+  const isPersonalOwner = !sub.organizationId && sub.accountId === user.id;
+  const isActiveOrgCeo = Boolean(subOrg && hasActiveOrgAccess(subOrg, user) && user.role === 'ORG_CEO');
+  if (!isPersonalOwner && !isActiveOrgCeo) {
+    res.status(403).json({ error: 'Only the subscription owner or active Organization CEO may change plans.' });
+    return;
+  }
+  const { targetPackageId } = req.body as { targetPackageId?: unknown };
+  const product = state.products.find((p) => p.id === sub.productId);
+  const targetPkg =
+    typeof targetPackageId === 'string' ? product?.packages.find((pk) => pk.id === targetPackageId) : undefined;
+  if (!product || !targetPkg) {
+    res.status(400).json({ error: 'Target package not found.' });
+    return;
+  }
+  if (targetPkg.id === sub.packageId) {
+    res.status(400).json({ error: 'Subscription is already on this package.' });
+    return;
+  }
+
+  const isUpgrade = targetPkg.priceUsd >= sub.purchasedSnapshot.priceUsd;
+  if (isUpgrade) {
+    sub.packageId = targetPkg.id;
+    sub.packageName = targetPkg.name;
+    sub.scheduledDowngradePackageId = undefined;
+    sub.scheduledDowngradePackageName = undefined;
+    sub.purchasedSnapshot = {
+      ...sub.purchasedSnapshot,
+      packageName: targetPkg.name,
+      priceUsd: targetPkg.priceUsd,
+      deviceLimit: targetPkg.deviceLimit,
+      userSeatLimit: targetPkg.userSeatLimit,
+      offlineGraceDays: targetPkg.offlineGraceDays,
+      features: [...targetPkg.features],
+      capturedAt: new Date().toISOString(),
+    };
+    const lic = state.licenses.find((l) => l.subscriptionId === sub.id);
+    if (lic) {
+      lic.deviceLimit = targetPkg.deviceLimit;
+      lic.offlineGraceDays = targetPkg.offlineGraceDays;
+    }
+    appendAuditLog(state, {
+      actorId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'SUBSCRIPTION_UPGRADED',
+      targetType: 'SUBSCRIPTION',
+      targetId: sub.id,
+      summary: `Immediate upgrade to ${targetPkg.name} for ${sub.productName} after confirmed payment.`,
+    });
+  } else {
+    sub.scheduledDowngradePackageId = targetPkg.id;
+    sub.scheduledDowngradePackageName = targetPkg.name;
+    appendAuditLog(state, {
+      actorId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'SUBSCRIPTION_DOWNGRADE_SCHEDULED',
+      targetType: 'SUBSCRIPTION',
+      targetId: sub.id,
+      summary: `Scheduled downgrade to ${targetPkg.name} at next billing cycle for ${sub.productName}.`,
+    });
+  }
+  saveState(state);
+  res.json({ subscription: sub, mode: isUpgrade ? 'IMMEDIATE_UPGRADE' : 'NEXT_CYCLE_DOWNGRADE' });
+});
+
+portalRoutes.post('/api/v1/refunds', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  const { orderId, subscriptionId, reason } = req.body as {
+    orderId?: unknown;
+    subscriptionId?: unknown;
+    reason?: unknown;
+  };
+  if (
+    !user ||
+    typeof orderId !== 'string' ||
+    typeof subscriptionId !== 'string' ||
+    typeof reason !== 'string' ||
+    reason.trim().length < 8
+  ) {
+    res.status(400).json({ error: 'Order, subscription, and detailed reason are required.' });
+    return;
+  }
+  const order = state.orders.find((o) => o.id === orderId);
+  const sub = state.subscriptions.find((s) => s.id === subscriptionId);
+  const ownsOrder =
+    order &&
+    (order.accountId === user.id ||
+      (user.organizationId && order.organizationId === user.organizationId && user.role === 'ORG_CEO'));
+  const ownsSub =
+    sub &&
+    (sub.accountId === user.id ||
+      (user.organizationId && sub.organizationId === user.organizationId && user.role === 'ORG_CEO'));
+
+  if (!order || !sub || !ownsOrder || !ownsSub) {
+    res.status(403).json({ error: 'Matching confirmed order and subscription for your account were not found.' });
+    return;
+  }
+  if (order.status !== 'CONFIRMED') {
+    res.status(400).json({ error: `Only CONFIRMED orders may request refunds (status: ${order.status}).` });
+    return;
+  }
+  const subBelongsToOrder =
+    sub.accountId === order.accountId &&
+    sub.organizationId === order.organizationId &&
+    order.items.some((it) => it.productId === sub.productId && it.packageId === sub.packageId);
+  if (!subBelongsToOrder) {
+    res.status(400).json({ error: 'Selected subscription does not belong to this order.' });
+    return;
+  }
+  const alreadyRequested = state.refundRequests.some(
+    (r) => r.orderId === order.id && r.subscriptionId === sub.id && r.status !== 'REJECTED',
+  );
+  if (alreadyRequested) {
+    res.status(409).json({ error: 'A refund request has already been filed for this subscription.' });
+    return;
+  }
+
+  const refund: RefundRequest = {
+    id: generateId('ref'),
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    subscriptionId: sub.id,
+    productName: sub.productName,
+    accountId: user.id,
+    amountUsd: order.items.length === 1 ? order.totalUsd : Math.min(order.totalUsd, sub.purchasedSnapshot.priceUsd),
+    reason: reason.trim().slice(0, 500),
+    status: 'PENDING',
+    createdAt: new Date().toISOString(),
+  };
+  state.refundRequests.unshift(refund);
+  appendAuditLog(state, {
+    actorId: user.id,
+    actorName: user.fullName,
+    actorRole: user.role,
+    action: 'REFUND_REQUESTED',
+    targetType: 'REFUND',
+    targetId: refund.id,
+    summary: `Customer requested refund for ${sub.productName} (${order.orderNumber}).`,
+  });
+  saveState(state);
+  res.status(201).json({ refund });
+});
+
+portalRoutes.post('/api/v1/licenses/:id/activate-device', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  const lic = state.licenses.find((l) => l.id === req.params.id);
+  if (!user || !lic) {
+    res.status(404).json({ error: 'License not found.' });
+    return;
+  }
+  const licOrg = lic.organizationId ? state.organizations.find((o) => o.id === lic.organizationId) : undefined;
+  const isPersonalOwner = !lic.organizationId && lic.accountId === user.id;
+  const isActiveOrgMember = Boolean(licOrg && hasActiveOrgAccess(licOrg, user));
+  if (!isPersonalOwner && !isActiveOrgMember) {
+    res.status(403).json({ error: 'Tenant isolation violation blocked.' });
+    return;
+  }
+  if (lic.status !== 'ACTIVE') {
+    res.status(403).json({ error: `License is ${lic.status}. Activation blocked.` });
+    return;
+  }
+  const activeDevices = lic.devices.filter((d) => d.status === 'ACTIVE');
+  if (activeDevices.length >= lic.deviceLimit) {
+    res.status(409).json({
+      error: `Device limit reached (${activeDevices.length}/${lic.deviceLimit}). Deactivate or replace an existing computer first.`,
+    });
+    return;
+  }
+
+  const { deviceName, osVersion, machineId } = req.body as {
+    deviceName?: unknown;
+    osVersion?: unknown;
+    machineId?: unknown;
+  };
+  if (typeof deviceName !== 'string' || deviceName.trim().length < 2 || deviceName.trim().length > 64) {
+    res.status(400).json({ error: 'Workstation name is required.' });
+    return;
+  }
+  const cleanMachineId =
+    typeof machineId === 'string' && /^[a-zA-Z0-9._:-]{6,128}$/.test(machineId.trim())
+      ? machineId.trim()
+      : undefined;
+  const nowIso = new Date().toISOString();
+  const newDevice = {
+    id: generateId('dev'),
+    deviceId: cleanMachineId ? cleanMachineId.slice(0, 32) : `WIN-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    deviceName: deviceName.trim().toUpperCase(),
+    osVersion:
+      typeof osVersion === 'string' && osVersion.trim() ? osVersion.trim().slice(0, 64) : 'Windows 11 Pro 24H2',
+    hardwareFingerprint: `HWFP-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+    status: 'ACTIVE' as const,
+    activatedAt: nowIso,
+    lastValidatedAt: nowIso,
+  };
+  lic.devices.push(newDevice);
+  lic.lastOnlineValidationAt = nowIso;
+
+  if (cleanMachineId) {
+    const trial = state.deviceTrials.find(
+      (t) => t.productId === lic.productId && t.machineId === cleanMachineId,
+    );
+    if (trial) {
+      trial.status = 'PAID_CONVERTED';
+      trial.forceLockedByAdmin = false;
+      trial.lockReason = undefined;
+      trial.linkedLicenseId = lic.id;
+      trial.lastSeenAt = nowIso;
+    }
+  }
+
+  appendAuditLog(state, {
+    actorId: user.id,
+    actorName: user.fullName,
+    actorRole: user.role,
+    action: 'DEVICE_ACTIVATED',
+    targetType: 'LICENSE',
+    targetId: lic.id,
+    summary: `Activated ${newDevice.deviceName} (${newDevice.hardwareFingerprint}) on license ${lic.readableLicenseId}.`,
+  });
+  saveState(state);
+  res.status(201).json({ license: lic, device: newDevice });
+});
+
+portalRoutes.post('/api/v1/licenses/:id/replace-device', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  const lic = state.licenses.find((l) => l.id === req.params.id);
+  if (!user || !lic) {
+    res.status(404).json({ error: 'License not found.' });
+    return;
+  }
+  const licOrg = lic.organizationId ? state.organizations.find((o) => o.id === lic.organizationId) : undefined;
+  const isPersonalOwner = !lic.organizationId && lic.accountId === user.id;
+  const isActiveOrgMember = Boolean(licOrg && hasActiveOrgAccess(licOrg, user));
+  if (!isPersonalOwner && !isActiveOrgMember) {
+    res.status(403).json({ error: 'Tenant isolation violation blocked.' });
+    return;
+  }
+  if (lic.replacementsUsedThisQuarter >= lic.replacementLimitPerQuarter) {
+    res.status(429).json({
+      error: `Quarterly device replacement limit reached (${lic.replacementsUsedThisQuarter}/${lic.replacementLimitPerQuarter}). Contact support for manual review.`,
+    });
+    return;
+  }
+
+  const { oldDeviceId, newDeviceName, osVersion } = req.body as {
+    oldDeviceId?: unknown;
+    newDeviceName?: unknown;
+    osVersion?: unknown;
+  };
+  const oldDevice =
+    typeof oldDeviceId === 'string'
+      ? lic.devices.find((d) => d.id === oldDeviceId && d.status === 'ACTIVE')
+      : undefined;
+  if (
+    !oldDevice ||
+    typeof newDeviceName !== 'string' ||
+    newDeviceName.trim().length < 2 ||
+    newDeviceName.trim().length > 64
+  ) {
+    res.status(400).json({ error: 'Valid active device and new computer name are required.' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  oldDevice.status = 'DEACTIVATED';
+  oldDevice.deactivatedAt = nowIso;
+
+  const replacement = {
+    id: generateId('dev'),
+    deviceId: `WIN-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    deviceName: newDeviceName.trim().toUpperCase(),
+    osVersion:
+      typeof osVersion === 'string' && osVersion.trim() ? osVersion.trim().slice(0, 64) : 'Windows 11 Pro 24H2',
+    hardwareFingerprint: `HWFP-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+    status: 'ACTIVE' as const,
+    activatedAt: nowIso,
+    lastValidatedAt: nowIso,
+  };
+  lic.devices.push(replacement);
+  lic.replacementsUsedThisQuarter += 1;
+  lic.lastReplacementAt = nowIso;
+  lic.lastOnlineValidationAt = nowIso;
+
+  appendAuditLog(state, {
+    actorId: user.id,
+    actorName: user.fullName,
+    actorRole: user.role,
+    action: 'DEVICE_REPLACED',
+    targetType: 'LICENSE',
+    targetId: lic.id,
+    summary: `Replaced ${oldDevice.deviceName} with ${replacement.deviceName} on ${lic.readableLicenseId}.`,
+  });
+  saveState(state);
+  res.json({ license: lic, replaced: oldDevice.deviceName, activated: replacement.deviceName });
+});
+
+portalRoutes.post('/api/v1/licenses/:id/validate-online', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  const lic = state.licenses.find((l) => l.id === req.params.id);
+  if (!user || !lic) {
+    res.status(404).json({ error: 'License not found.' });
+    return;
+  }
+  const licOrg = lic.organizationId ? state.organizations.find((o) => o.id === lic.organizationId) : undefined;
+  const isPersonalOwner = !lic.organizationId && lic.accountId === user.id;
+  const isActiveOrgMember = Boolean(licOrg && hasActiveOrgAccess(licOrg, user));
+  if (!isPersonalOwner && !isActiveOrgMember) {
+    res.status(403).json({ error: 'Tenant isolation violation blocked.' });
+    return;
+  }
+  const { offlineDaysSimulated } = req.body as { offlineDaysSimulated?: unknown };
+  const sub = state.subscriptions.find((s) => s.id === lic.subscriptionId);
+  const product = state.products.find((p) => p.id === lic.productId);
+  const pkg = product?.packages.find((pk) => pk.id === sub?.packageId);
+
+  const productName = product?.name ?? lic.productName;
+  const primaryDomain = state.domainConfig.primaryDomain;
+
+  if (lic.status !== 'ACTIVE' || (sub && sub.status !== 'ACTIVE' && sub.status !== 'TRIAL')) {
+    const reason = `License status is ${lic.status}. Desktop application enters Full Lock while preserving all local business records.`;
+    res.json({
+      validationResult: 'FULL_LOCK',
+      localDataPreserved: true,
+      reason,
+      ...buildAppEnforcementPayload({
+        status: 'FULL_LOCK',
+        productId: lic.productId,
+        productName,
+        primaryDomain,
+        allowedOfflineFeatures: [],
+        reason,
+      }),
+    });
+    return;
+  }
+
+  const parsedDays = offlineDaysSimulated !== undefined ? Number(offlineDaysSimulated) : 0;
+  const simulatedDays = Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.min(3650, parsedDays) : 0;
+  if (simulatedDays > lic.offlineGraceDays) {
+    const reason = `Offline grace window (${lic.offlineGraceDays} days) exceeded. Online validation required to unlock protected modules. Local database remains intact.`;
+    res.json({
+      validationResult: 'GRACE_EXPIRED_REVALIDATION_REQUIRED',
+      localDataPreserved: true,
+      offlineDaysElapsed: simulatedDays,
+      graceLimitDays: lic.offlineGraceDays,
+      reason,
+      ...buildAppEnforcementPayload({
+        status: 'GRACE_EXPIRED_REVALIDATION_REQUIRED',
+        productId: lic.productId,
+        productName,
+        primaryDomain,
+        allowedOfflineFeatures: [],
+        reason,
+      }),
+    });
+    return;
+  }
+
+  if (simulatedDays > 0) {
+    const graceRemainingDays = lic.offlineGraceDays - simulatedDays;
+    res.json({
+      validationResult: 'OFFLINE_GRACE_ACTIVE',
+      localDataPreserved: true,
+      offlineDaysElapsed: simulatedDays,
+      reason: 'Operating within centrally configured offline grace policy using signed local cache.',
+      ...buildAppEnforcementPayload({
+        status: 'OFFLINE_GRACE_ACTIVE',
+        productId: lic.productId,
+        productName,
+        primaryDomain,
+        allowedOfflineFeatures: pkg?.offlineAllowedFeatures ?? ['Core Offline Mode'],
+        graceRemainingDays,
+      }),
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  lic.lastOnlineValidationAt = nowIso;
+  lic.devices.forEach((d) => {
+    if (d.status === 'ACTIVE') d.lastValidatedAt = nowIso;
+  });
+  saveState(state);
+
+  res.json({
+    validationResult: 'ONLINE_VALIDATED',
+    localDataPreserved: true,
+    validatedAt: nowIso,
+    nextRequiredValidationDays: pkg?.validationIntervalDays ?? 14,
+    graceLimitDays: lic.offlineGraceDays,
+    reason: 'Device-bound access token refreshed and signed local entitlement cache updated.',
+    ...buildAppEnforcementPayload({
+      status: 'ONLINE_VALIDATED',
+      productId: lic.productId,
+      productName,
+      primaryDomain,
+      allowedOfflineFeatures: pkg?.offlineAllowedFeatures ?? [],
+      expiresAt: sub?.expiresAt,
+      graceRemainingDays: lic.offlineGraceDays,
+    }),
+  });
+});
+
+portalRoutes.post('/api/v1/portal/support-tickets', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  if (!user) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  const { productName, subject, category, priority, message } = req.body as {
+    productName?: unknown;
+    subject?: unknown;
+    category?: unknown;
+    priority?: unknown;
+    message?: unknown;
+  };
+  if (typeof subject !== 'string' || typeof message !== 'string' || !subject.trim() || !message.trim()) {
+    res.status(400).json({ error: 'Subject and message are required.' });
+    return;
+  }
+  const validCategories = ['LICENSING', 'BILLING', 'UPDATE', 'ORGANIZATION', 'TECHNICAL'] as const;
+  const validPriorities = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const;
+  const resolvedCategory =
+    typeof category === 'string' && validCategories.includes(category as (typeof validCategories)[number])
+      ? (category as (typeof validCategories)[number])
+      : 'TECHNICAL';
+  const resolvedPriority =
+    typeof priority === 'string' && validPriorities.includes(priority as (typeof validPriorities)[number])
+      ? (priority as (typeof validPriorities)[number])
+      : 'MEDIUM';
+  const ticket = {
+    id: generateId('tkt'),
+    ticketNumber: `SUP-2026-${crypto.randomInt(500, 999)}`,
+    accountId: user.id,
+    organizationId: user.organizationId,
+    productName: typeof productName === 'string' && productName.trim() ? productName.trim().slice(0, 80) : 'Platform Account',
+    subject: subject.trim().slice(0, 140),
+    category: resolvedCategory,
+    priority: resolvedPriority,
+    status: 'OPEN' as const,
+    slaDueAt: new Date(Date.now() + 86400_000).toISOString(),
+    createdAt: new Date().toISOString(),
+    lastMessage: message.trim().slice(0, 2000),
+  };
+  state.supportTickets.unshift(ticket);
+  saveState(state);
+  res.status(201).json({ ticket });
+});
+
+portalRoutes.post('/api/v1/portal/notifications/preferences', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const user = state.users.find((u) => u.id === req.auth!.userId);
+  if (!user) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  user.notificationPreferences = {
+    payment: typeof body.payment === 'boolean' ? body.payment : user.notificationPreferences.payment,
+    license: typeof body.license === 'boolean' ? body.license : user.notificationPreferences.license,
+    update: typeof body.update === 'boolean' ? body.update : user.notificationPreferences.update,
+    support: typeof body.support === 'boolean' ? body.support : user.notificationPreferences.support,
+    marketing: typeof body.marketing === 'boolean' ? body.marketing : user.notificationPreferences.marketing,
+    security: true,
+  };
+  saveState(state);
+  res.json({ notificationPreferences: user.notificationPreferences });
+});
+
+portalRoutes.delete('/api/v1/portal/sessions/:sessionId', requireAuth, (req: AuthedRequest, res) => {
+  const state = getState();
+  const userId = req.auth!.userId;
+  const list = state.sessionsByUser[userId] ?? [];
+  const target = list.find((s) => s.id === req.params.sessionId);
+  if (!target) {
+    res.status(404).json({ error: 'Session not found.' });
+    return;
+  }
+  state.sessionsByUser[userId] = list.filter((s) => s.id !== req.params.sessionId);
+  if (!state.revokedSessionIds.includes(target.id)) {
+    state.revokedSessionIds.push(target.id);
+    if (state.revokedSessionIds.length > 500) {
+      state.revokedSessionIds = state.revokedSessionIds.slice(-500);
+    }
+  }
+  saveState(state);
+  res.json({ sessions: state.sessionsByUser[userId] });
+});

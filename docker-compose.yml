@@ -1,0 +1,19 @@
+services:
+  dhroon-digital:
+    build: .
+    container_name: dhroon-digital-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3010:3000"
+    environment:
+      NODE_ENV: production
+      PRIMARY_DOMAIN: "dhroon.digital"
+      SUPER_ADMIN_DOMAIN: "superadmin.dhroon.digital"
+      SUPER_ADMIN_PASSCODE: "${SUPER_ADMIN_PASSCODE:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+    volumes:
+      - dhroon_digital_data:/app/data
+
+volumes:
+  dhroon_digital_data:

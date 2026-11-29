@@ -1,0 +1,74 @@
+# Vektor Systems — Project Folder Structure (Architecture Reference)
+
+├── server.ts                                # মূল Express সার্ভার এন্ট্রিপয়েন্ট (Port 3000)
+├── server/
+│   ├── middleware/
+│   │   └── auth.ts                          # JWT, Admin ও RBAC পারমিশন মিডলওয়্যার
+│   ├── services/
+│   │   └── entitlements.ts                  # সাবস্ক্রিপশন ও লাইসেন্স অটো-ইস্যু লজিক
+│   ├── store/
+│   │   ├── index.ts                         # স্টেট স্টোর ম্যানেজার ও পারসিস্টেন্স
+│   │   ├── types.ts                         # সার্ভার স্টেট ও এনটাইটেলমেন্ট টাইপস
+│   │   ├── crypto.ts                        # পাসওয়ার্ড হ্যাশ (scrypt), টোকেন সাইনিং (HMAC-SHA256)
+│   │   ├── audit.ts                         # SHA-256 হ্যাশ-চেইনড অডিট লগ ও ভেরিফিকেশন
+│   │   └── seed.ts                          # ডিফল্ট প্রোডাক্ট, প্যাকেজ, কুপন ও ডেমো ডাটা
+│   ├── utils/
+│   │   └── installers.ts                    # চাঙ্কড ইনস্টলার আপলোড ও SHA-256 ভেরিফিকেশন
+│   └── routes/
+│       ├── publicRoutes.ts                  # বুটস্ট্র্যাপ, ইনস্টলার ডাউনলোড, কুপন চেক
+│       ├── authRoutes.ts                    # কাস্টমার ও সুপার অ্যাডমিন অথ/MFA/লগআউট
+│       ├── portalRoutes.ts                  # পোর্টাল, ডিভাইস অ্যাক্টিভেশন, রিফান্ড, টিকেট
+│       ├── organizationRoutes.ts            # টিম, ব্রাঞ্চ, ডকুমেন্ট, ডাটা এক্সপোর্ট ও সিইও ট্রান্সফার
+│       └── admin/
+│           ├── index.ts                     # অ্যাডমিন রাউটার অ্যাগ্রিগেটর
+│           ├── overviewRoutes.ts            # অ্যাডমিন ওভারভিউ, অর্ডার/রিফান্ড/টিকেট/রিকভারি ডিসিশন
+│           ├── catalogRoutes.ts             # প্রোডাক্ট, প্যাকেজ, কুপন, ট্যাক্স, রিলিজ ও চাঙ্কড আপলোড
+│           └── governanceRoutes.ts          # লাইসেন্স কন্ট্রোল, অর্গানাইজেশন, স্টাফ, ব্যানার, অডিট ও ব্যাকআপ
+└── src/
+    ├── App.tsx                              # মেইন রাউটিং ও রুট-লেভেল স্টেট (Public / Portal / Super Admin)
+    ├── main.tsx                             # React অ্যাপ মাউন্ট এন্ট্রি
+    ├── index.css                            # Tailwind CSS কনফিগারেশন
+    ├── api/
+    │   └── client.ts                        # কেন্দ্রীয় fetch API ক্লায়েন্ট
+    ├── utils/
+    │   └── currency.ts                      # মাল্টি-কারেন্সি ফরম্যাটিং (USD, BDT, SAR, MYR, INR, EUR)
+    ├── types.ts                             # টাইপ ব্যারেল এক্সপোর্ট
+    ├── types/
+    │   ├── index.ts                         # সকল ডোমেইন টাইপ এক্সপোর্ট
+    │   ├── commerce.ts                      # প্রোডাক্ট, প্যাকেজ, অর্ডার, কুপন ও ট্যাক্স টাইপ
+    │   ├── licensing.ts                     # লাইসেন্স, ডিভাইস ও রিলিজ টাইপ
+    │   ├── organization.ts                  # অর্গানাইজেশন, মেম্বার, ব্রাঞ্চ ও সাকসেশন টাইপ
+    │   └── system.ts                        # ইউজার, স্টাফ অ্যাডমিন, অডিট, ব্যাকআপ ও সিস্টেম কনফিগ
+    ├── assets/
+    │   ├── PROJECT_STRUCTURE.txt            # প্রজেক্ট ফোল্ডার স্ট্রাকচার রেফারেন্স এসেট
+    │   └── images/                          # প্রোডাক্ট ও হিরো ইমেজ এসেটস
+    └── components/
+        ├── common/
+        │   ├── BrandLogo.tsx                # ব্র্যান্ড লোগো ও ওয়ার্ডমার্ক
+        │   ├── CurrencySelector.tsx         # কারেন্সি সিলেক্টর ড্রপডাউন
+        │   └── InvoiceModal.tsx             # প্রিন্টযোগ্য ইনভয়েস মডাল
+        ├── auth/
+        │   └── AuthGate.tsx                 # কাস্টমার ও সুপার অ্যাডমিন লগইন/MFA/রেজিস্ট্রেশন
+        ├── store/
+        │   ├── PublicWebsite.tsx            # পাবলিক স্টোরফ্রন্ট মেইন ভিউ
+        │   ├── ProductCatalog.tsx           # সফটওয়্যার ক্যাটালগ ও প্যাকেজ কার্ডস
+        │   ├── CheckoutDrawer.tsx           # কার্ট, প্রোমো কোড ও চেকআউট ড্রয়ার
+        │   ├── InstallerModal.tsx           # ইনস্টলার ও ম্যানিফেস্ট ভেরিফিকেশন মডাল
+        │   └── AccountRecoveryModal.tsx     # অ্যাকাউন্ট রিকভারি আবেদন মডাল
+        ├── portal/
+        │   ├── CustomerPortal.tsx           # কাস্টমার পোর্টাল অর্কেস্ট্রেটর
+        │   ├── SubscriptionsOrdersTab.tsx   # সফটওয়্যার প্ল্যান, অর্ডার হিস্ট্রি ও রিফান্ড
+        │   ├── LicensesOfflineTab.tsx       # লাইসেন্স কী, পিসি অ্যাক্টিভেশন ও অফলাইন সিমুলেটর
+        │   ├── OrganizationTab.tsx          # টিম মেম্বার, ব্রাঞ্চ, ডকুমেন্ট ও সিইও কন্ট্রোলস
+        │   ├── SecuritySupportTab.tsx       # অ্যাক্টিভ সেশন, নোটিফিকেশন, টিকেট ও নলেজ বেস
+        │   └── PortalModals.tsx             # পিসি রিপ্লেস ও রিফান্ড রিকোয়েস্ট মডাল
+        └── admin/
+            ├── SuperAdminPanel.tsx          # সুপার অ্যাডমিন ড্যাশবোর্ড অর্কেস্ট্রেটর
+            ├── constants.ts                 # অ্যাডমিন ট্যাব টাইপস ও RBAC রোল প্রিসেটস
+            ├── ActivationTrendsChart.tsx    # Recharts লাইসেন্স অ্যাক্টিভেশন ও ইউজার গ্রোথ চার্ট
+            ├── ApprovalsLicensesTab.tsx     # অর্ডার/রিফান্ড অ্যাপ্রুভাল, রিপোর্ট, কুপন, ট্যাক্স ও লাইসেন্স
+            ├── CatalogReleasesTab.tsx       # সফটওয়্যার/প্যাকেজ, চাঙ্কড ফাইল আপলোড, রিলিজ ও FAQ
+            ├── OrgsSupportTab.tsx           # অর্গানাইজেশন ভেরিফিকেশন, রিকভারি ও সাপোর্ট কিউ
+            ├── AdminTeamTab.tsx             # স্টাফ অ্যাডমিন অ্যাকাউন্ট ও পারমিশন ম্যানেজমেন্ট
+            ├── AuditMaintenanceTab.tsx      # ব্যানার, মেইনটেন্যান্স, ব্যাকআপ, সিকিউরিটি ও অডিট লগ
+            └── ReconciliationModal.tsx      # প্রিন্টযোগ্য মান্থলি রিকনসিলিয়েশন PDF মডাল

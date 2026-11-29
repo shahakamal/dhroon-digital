@@ -1,0 +1,151 @@
+SOFTWARE COMPANY PLATFORM
+ARCHITECTURE DECISION REGISTER
+Version 1.0 — 27 November 2026
+
+এই নথিতে কথোপকথনে ব্যবহারকারীর গৃহীত সিদ্ধান্তগুলো বিষয়ভিত্তিকভাবে সাজানো হয়েছে। Option-এর নাম/নম্বর যেখানে জানা আছে, রাখা হয়েছে। কিছু নীতির বিস্তারিত বর্ণনা কথোপকথনের সিদ্ধান্ত-সারাংশ থেকে সংকলিত।
+
+A. WEBSITE & PRODUCT MODEL
+1. একটি Website-এ Public Company Website, Software Store, Login, Customer Dashboard ও Super Admin Panel থাকবে; access control পৃথক।
+2. Feature-based Packages; প্রতিটি Software-এর আলাদা package/feature entitlement।
+3. Package price/feature পরিবর্তন পুরোনো purchase snapshot বদলাবে না।
+4. প্রতিটি Software-এর Trial আলাদাভাবে configure।
+5. Lifetime license forever; প্রথম ১ বছর free update, এরপর paid update।
+6. প্রতিটি Software স্বাধীন Product; central platform একত্রে পরিচালনা করবে।
+7. Multiple software purchase-এর Unified Billing সম্ভব; subscription আলাদা।
+8. Public installer download; valid license ছাড়া ব্যবহার নয়।
+
+B. PAYMENT & LICENSE
+9. Payment architecture: Gateway + Direct Merchant API + Manual Bank Transfer।
+10. Manual transfer Admin verify না করা পর্যন্ত Pending।
+11. Server-side payment confirmation হলে License তৈরি ও Account-এ যুক্ত।
+12. প্রথমবার computer-এ চালুর সময় License Activation।
+13. Dashboard + Email-এ License Information; email failure license creation থামাবে না।
+14. Customer-facing readable License ID এবং আলাদা Secure Random Token।
+15. License Account-based; Individual বা Organization account-এর মালিকানায়।
+16. Device limit package-based।
+17. Device change Customer Self-Service; Admin-configured limit/cooldown।
+18. Device binding: Unique Device ID + Hardware Fingerprint।
+19. Hardware change tolerance Admin-configurable।
+20. Risk-based license security; alert, temporary lock, admin review।
+21. Layered tampering protection: code signing, obfuscation, integrity checks, anti-tampering, server verification।
+22. Periodic Online Validation + configurable Offline Grace Period।
+23. Offline feature availability Admin-controlled।
+24. Suspension/revocation Admin-controlled; emergency policy আলাদা।
+25. Validation interval ও grace period Software/Package অনুযায়ী configurable।
+26. Communication: HTTPS REST primary; WebSocket/Push as needed; local cache offline।
+27. API authentication: device-bound key, short-lived access token, refresh token, request signature; private key OS-protected।
+28. Subscription expiry: Full Lock; local data delete নয়।
+29. Renewal: Manual + opt-in Auto Renewal।
+30. Upgrade immediate after confirmed payment; downgrade next cycle।
+31. Refund policy-based; Admin-configurable; Super Admin approval/rejection।
+32. Active subscription-এ included updates; Lifetime প্রথম বছর free update, পরে fee।
+
+C. BACKUP & DATA
+33. Backup: Local + Optional Cloud; configurable schedule; encryption।
+34. Cloud storage/retention: Admin configurable।
+35. Business data ownership: Customer/Organization-এর; platform processor।
+36. Expired subscription data retention: Admin configurable; export window, warnings, deletion schedule।
+37. Organization closure: controlled closure, data export, legal/financial retention।
+
+D. WEBSITE, ACCOUNT & SECURITY
+38. Desktop login: Hybrid—license activation, তারপর authorized account user login।
+39. Authentication: Email বা Mobile + Password; OTP verification/recovery।
+40. Organization permissions: predefined roles + editable permissions + custom roles।
+41. Organization billing: Organization-level।
+42. Customer registration: Hybrid self-registration/approval/invitation।
+43. Registration verification: configurable Email/Mobile verification।
+44. Account activation: general customer auto; Organization/special account may require Admin approval।
+45. Individual-to-Organization conversion: Enterprise conversion with verification and approval।
+46. Organization verification documents: Trade License, Owner NID, Business Address, other required documents।
+47. Organization document approval: Super Admin only।
+48. Organization verification renewal: manual renewal by customer।
+49. Customer dashboard MFA: risk-based।
+50. Super Admin Panel: mandatory Authenticator MFA, backup codes, trusted devices, session control, re-authentication।
+51. Password policy: adaptive, breached password detection, history, secure reset।
+52. 2FA: risk-based; Authenticator, Email OTP, SMS OTP, Backup Codes।
+53. Social sign-in: none; Email/Mobile only।
+54. Passwordless login: none; password required।
+55. Account recovery: handwritten application, Admin identity verification and approval; Super Admin escalation for high-risk cases।
+56. Login history: detailed; approximate location, risk, failed login, session termination।
+57. Trusted devices: registration, approval, expiry, risk, remote removal।
+58. Security alerts: basic alerts for new login, password change, account recovery।
+59. Session limits: Admin configurable by Software/Package/Account Type।
+60. Session expiry: adaptive idle timeout, absolute lifetime, remember me, re-authentication।
+61. Contact identity: multiple emails/mobile, primary contact, purpose, verification, history।
+62. Contact change: old/new verification; fallback identity recovery, MFA, cooling period, review।
+63. Account deletion: enterprise erasure management; grace period, data export, legal retention, delete/anonymize, audit।
+64. Organization Owner deletion: ownership transfer workflow; successor validation।
+65. Organization recovery: Enterprise recovery if no Owner/Admin।
+66. Organization closure: controlled closure, export, archive, retention, deletion/anonymization।
+
+E. UPDATE & RELEASE
+67. Auto update: Hybrid; customer manual or Admin policy automatic।
+68. Installation: Admin configurable Manual Approval/Scheduled/Automatic।
+69. Release pipeline: Development → Internal Testing → Beta → Staged Rollout → GA।
+70. Staged rollout: risk-based automatic expansion/pause/rollback।
+71. Rollback: Hybrid; Admin decision for normal issues, automatic for critical thresholds।
+72. Recovery policy: Admin configurable automatic/customer approval/manual।
+73. Failure handling: intelligent retry, diagnostics, rollback, report।
+74. Distribution: Central server + cloud storage + CDN + fallback source।
+75. Integrity: SHA-256, digital signature, trusted certificate, manifest, version check।
+76. Scheduling: Admin policy + customer manual/scheduled/automatic; critical security policy।
+77. Data-safe update: pre-update backup, migration validation, transaction safety, schema compatibility, restore।
+78. Minimum supported version: flexible; forced block for security risk।
+79. Update notification: multi-channel, priority, reminder, mandatory alert।
+80. Update analytics: download/install/crash/compatibility/adoption; no private business data।
+81. Crash diagnostics: dump, stack trace, error log, OS/hardware/version; offline queue; privacy controls।
+82. Telemetry: privacy-first; essential telemetry, optional feature/performance analytics by policy/consent; no business data।
+
+F. SUPPORT & NOTIFICATIONS
+83. Unified support across Website, Dashboard, Desktop App।
+84. Omnichannel: Ticket, Email, Live Chat, Phone/WhatsApp as needed।
+85. SLA: configurable priorities, escalation, reminders, critical handling।
+86. Knowledge Base: manuals, guides, videos, FAQ, troubleshooting, contextual help, AI-assisted support।
+87. Feedback: verified reviews, feature feedback, bug reports, feature requests, moderation।
+88. Notification Center: multi-channel, category-based preferences; critical alerts mandatory by policy।
+89. Email: primary + backup provider, queue, retry, bounce, tracking, SPF/DKIM/DMARC, failover।
+90. SMS: commercial gateway + direct API + own SIM Android gateway, queue, OTP priority, retry, failover, cost monitoring।
+91. Push: FCM, APNs, Web Push, Desktop Agent, token management, queue, delivery tracking।
+92. In-app: WebSocket primary, SSE/Polling fallback, offline sync, read/unread, multi-device sync।
+
+G. PLATFORM SECURITY & OPERATIONS
+93. Customer session security: enterprise session management, device sessions, monitoring, suspicious detection, remote logout, expiry, concurrent limit, risk revocation।
+94. Data protection: TLS, disk encryption, field encryption, key management, Argon2id, encrypted backup।
+95. Audit retention: Admin configurable by log category।
+96. Audit tamper protection: append-only, hash chaining, restricted access, detection, secure backup।
+97. Disaster recovery: multi-location backup, PITR, replication, recovery plan and tests।
+98. DR target: initial RPO 1 hour, RTO 4 hours; validate with infrastructure and drills।
+99. Monitoring: enterprise observability, APM, logs, tracing, security monitoring, alerts।
+100. Alert channels: Email, SMS, Admin Dashboard, Telegram/Push; severity routing।
+101. Maintenance mode: Website, Dashboard, Software, API, Module independently; scheduled/emergency; offline policy।
+102. API protection: dynamic rate limits, WAF, DDoS, bot, brute-force, threat response।
+103. API compatibility: versioned backward-compatible API, deprecation, migration period, minimum client version।
+
+H. ORGANIZATION MODULE
+104. Account structure: Individual + Organization।
+105. License ownership: Account-based।
+106. Organization Owner: Single Owner; earlier multiple-owner option superseded/cancelled।
+107. Organization Billing: Organization-level।
+108. User limit: Admin-configurable by Software/Package/Organization Type; additional seats may be purchased।
+109. CEO Authority: CEO সর্বোচ্চ কর্তৃপক্ষ; Delegated Admin scoped permissions।
+110. CEO Succession: Enterprise CEO Succession; normal transfer, absence/account loss, death/incapacity/dispute workflows; identity, documents, Super Admin approval, audit।
+111. Delegated Admin permissions: predefined roles + custom permissions; CEO grants/changes/revokes; sensitive approvals/audit।
+112. Admin invitation: CEO may invite; selected Admin may get limited invitation authority; verification, role assignment, history।
+113. Member removal: Enterprise Offboarding; sensitive role requires CEO approval; sessions/access revoked; business data remains with Organization; handover/history।
+114. Member rejoining: check prior removal/security/account status; sensitive/suspended requires CEO approval; new role/permissions; audit।
+115. Member suspension: CEO full authority; Admin limited temporary suspension; sensitive/long suspension requires CEO approval।
+116. Permission change: Enterprise Governance; scoped Admin changes; escalation/sensitive change requires CEO approval; before/after snapshots and audit।
+117. Activity monitoring: Enterprise Activity Intelligence; timeline, risk, suspicious action, sensitive access, reports; CEO full authorized view, Admin scoped; privacy-aware।
+118. Organization structure: Branch, Department, Team, Workgroup।
+119. Data access: Role + Permission + Resource Scope।
+120. Sensitive action approval: risk-based approval; CEO/Super Admin as appropriate; no self-approval for delegated sensitive actions।
+121. Data export: CEO-only by default; delegated scoped export; re-authentication and audit।
+122. Member privacy: no passwords, OTPs or private authentication secrets visible to Organization admins।
+123. Organization closure: controlled workflow, export window, payment/legal review, Super Admin approval, audit।
+124. Member lifecycle: Invited → Pending Verification → Active → Suspended → Removed; rejoining via new invitation/verification।
+125. Branch/Department closure: safe reassignment/archive workflow।
+
+I. IMPORTANT STATUS NOTE
+- Technology stack was proposed but not explicitly approved: NestJS, PostgreSQL, Prisma, Next.js, C#/.NET, Ubuntu 24.04, Docker, Nginx, Swagger, Jest.
+- These must remain proposed until user approves.
+- The above register is a structured record of decisions available from conversation context; it is not a substitute for detailed legal policy, API schemas, ERD or executable implementation.

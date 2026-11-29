@@ -1,0 +1,25 @@
+SOFTWARE COMPANY PLATFORM — DOCUMENT PACKAGE
+Version: 1.0
+Prepared: 27 November 2026
+
+এই প্যাকেজে ৩টি Master Prompt-এর পুরোনো কথোপকথনভিত্তিক ইতিহাসকে একত্র করে একটি Consolidated Master Prompt তৈরি করা হয়েছে। পাশাপাশি Architecture Decision Register, Organization Technical Specification এবং Missing Deliverables Roadmap রাখা হয়েছে।
+
+ফাইল তালিকা:
+01_MASTER_PROMPT.txt
+    Claude Code বা অন্য coding agent-কে পুরো Software Company Platform প্রকল্পের কাজ বোঝানোর মূল নির্দেশনা। এটি আগের Master Prompt-গুলোর consolidated ও updated সংস্করণ।
+
+02_ARCHITECTURE_DECISION_REGISTER.txt
+    কথোপকথনে গৃহীত গুরুত্বপূর্ণ সিদ্ধান্তগুলোর সংগঠিত রেজিস্টার। বিশেষ করে License, Payment, Security, Update, Customer Account এবং Organization policy।
+
+03_ORGANIZATION_MODULE_SPECIFICATION.txt
+    Organization Module-এর বিস্তারিত functional ও technical specification।
+
+04_MISSING_DELIVERABLES_ROADMAP.txt
+    কোন কোন প্রকল্প-ডকুমেন্ট/ফাইল এখনো তৈরি হয়নি, কোনগুলো আগে তৈরি করা উচিত, এবং কোনগুলো বর্তমান ফাইলে শুধু প্রস্তাবিত—তার তালিকা।
+
+গুরুত্বপূর্ণ:
+- আগের কথোপকথনে Master Prompt-এর ৩টি সংস্করণ/ধাপ পাওয়া গেছে: Initial Master Prompt, Short Central License Management Prompt, এবং Final Software Company Platform Master Prompt/Blueprint।
+- এগুলোর কোনোটি Library-তে আলাদা downloadable .txt হিসেবে পাওয়া যায়নি। সেগুলোর বিষয়বস্তু/সারাংশের ভিত্তিতে এই নতুন Consolidated Version তৈরি করা হয়েছে।
+- এটি এখনো implementation codebase নয়; এটি project instruction ও architecture documentation।
+- Technology stack-এর কিছু অংশ প্রস্তাবিত; ব্যবহারকারীর স্পষ্ট অনুমোদন ছাড়া সেগুলোকে final technology decision হিসেবে গণ্য করা যাবে না।
+- Dhroon Grocery সম্পূর্ণ আলাদা প্রকল্প। তার backend/database এই Platform-এর সঙ্গে মেশানো যাবে না।

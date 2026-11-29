@@ -1,0 +1,6 @@
+{
+  "name": "Vektor Systems — Desktop Software & Central Licensing Platform",
+  "description": "Multi-product desktop software commerce, central license server, offline validation, organization governance, release management, and super admin operations platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

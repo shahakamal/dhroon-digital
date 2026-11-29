@@ -1,0 +1,141 @@
+SOFTWARE COMPANY PLATFORM
+MISSING DELIVERABLES & FILE ROADMAP
+Version 1.0 — 27 November 2026
+
+A. WHAT ALREADY EXISTS IN THIS PACKAGE
+1. 01_MASTER_PROMPT.txt — consolidated master prompt (newly created in this turn)।
+2. 02_ARCHITECTURE_DECISION_REGISTER.txt — available decisions organized (newly created)।
+3. 03_ORGANIZATION_MODULE_SPECIFICATION.txt — Organization technical specification (newly created)।
+4. 04_MISSING_DELIVERABLES_ROADMAP.txt — this inventory (newly created)।
+
+B. HOW MANY MASTER PROMPTS WERE CREATED BEFORE?
+Prior conversation retrieval shows 3 distinct versions/steps:
+1. Initial Master Prompt — Central License Management Platform.
+2. Short Central License Management Platform Master Prompt — bKash payment confirmation, offline validation/grace, license/subscription, C#/.NET SDK.
+3. Final Software Company Platform Master Prompt / Project Blueprint — central Super Admin, website, customer portal, payments, license server, software management, analytics, support, security, central backend/database and offline desktop products.
+
+Important qualification:
+These are 3 historical prompt versions/iterations, not 3 separate finalized downloadable text files. No matching prior master-prompt .txt file was found in the Library search. The present 01_MASTER_PROMPT.txt consolidates and updates those versions using the approved decisions available now. It is not a verbatim recovery of every word from the old chat messages.
+
+C. DOCUMENTS STILL NOT CREATED AS COMPLETE STANDALONE FILES
+The following are not yet complete standalone documents. Some details appear in the Master Prompt or Decision Register, but that does not mean the dedicated document has been produced.
+
+Priority 1 — Architecture & Design
+[ ] Product Requirements Document (PRD)
+[ ] Full System Architecture Document
+[ ] Full Module Architecture Diagram/Specification
+[ ] System Context Diagram
+[ ] Component Diagram
+[ ] Deployment Architecture
+[ ] Trust Boundary & Data Flow Diagram
+[ ] Complete Phase-wise Development Plan
+
+Priority 2 — Database & API
+[ ] Complete ERD for the entire platform
+[ ] Database Data Dictionary
+[ ] Final PostgreSQL Schema
+[ ] Prisma Schema
+[ ] Database Migration Plan
+[ ] Tenant Isolation / Organization Data Partitioning Design
+[ ] Full OpenAPI/Swagger API Specification
+[ ] API Error Code Catalogue
+[ ] Webhook Contract Specification
+[ ] Idempotency & Retry Design
+
+Priority 3 — Licensing & Desktop
+[ ] Central License Protocol Specification
+[ ] License Token Format & Cryptographic Protocol
+[ ] Device Fingerprint Specification
+[ ] Offline Cache & Grace Validation Specification
+[ ] Desktop Licensing SDK Specification
+[ ] C#/.NET SDK Integration Guide
+[ ] Desktop App Integration Sample
+[ ] Installer Signing & Verification Procedure
+[ ] Update Agent Specification
+[ ] Update Manifest & Package Format Specification
+
+Priority 4 — Payments & Finance
+[ ] Payment Provider Integration Matrix
+[ ] Gateway Integration Specifications
+[ ] Direct Merchant API Specifications
+[ ] Manual Bank Transfer Verification Workflow
+[ ] Invoice & Combined Billing Specification
+[ ] Refund & Chargeback Workflow
+[ ] Tax/VAT Rules Specification
+[ ] Revenue & Reconciliation Report Specification
+
+Priority 5 — Security & Compliance
+[ ] Security Threat Model
+[ ] Full RBAC/ABAC Permission Matrix
+[ ] Security Test Plan
+[ ] Audit Event Catalogue
+[ ] Key Management & Rotation Plan
+[ ] Privacy Policy
+[ ] Data Retention & Deletion Policy
+[ ] Terms of Service / License Agreement
+[ ] Organization Business Verification SOP
+[ ] Account Recovery SOP
+
+Priority 6 — Operations & DevOps
+[ ] Environment & Secrets Management Guide
+[ ] CI/CD Pipeline Specification
+[ ] Docker Compose / Production Deployment Guide
+[ ] Nginx / TLS Configuration Guide
+[ ] Monitoring & Alert Runbook
+[ ] Backup & Disaster Recovery Runbook
+[ ] RPO/RTO Validation & Recovery Drill Plan
+[ ] Incident Response Plan
+[ ] Maintenance & Release Runbook
+
+Priority 7 — Product Operations & Support
+[ ] Super Admin User Manual
+[ ] Customer Dashboard User Manual
+[ ] Organization Owner/Admin User Manual
+[ ] Support Team Operations Guide
+[ ] SLA Policy
+[ ] Knowledge Base Content Plan
+[ ] Notification Template Catalogue
+[ ] Reseller/Dealer/Affiliate Specification
+
+Priority 8 — Quality Assurance
+[ ] Master Test Strategy
+[ ] Unit Test Plan
+[ ] Integration Test Plan
+[ ] End-to-End Test Plan
+[ ] Security & Penetration Test Plan
+[ ] Load & Performance Test Plan
+[ ] Backup Restore Test Report
+[ ] Release Acceptance Checklist
+
+D. IMPORTANT UNAPPROVED ITEMS
+Technology stack is still a proposal, not an approved decision:
+- NestJS / Node.js / TypeScript
+- PostgreSQL + Prisma
+- Next.js / TypeScript
+- C# / .NET Desktop SDK
+- Ubuntu 24.04 VPS
+- Docker / Docker Compose / Nginx
+- Swagger / Jest
+
+Before implementation, finalize:
+1. Backend and frontend technology.
+2. Desktop SDK/language strategy.
+3. Payment providers actually available under merchant accounts.
+4. Email/SMS/Push provider choices.
+5. Hosting, object storage and CDN.
+6. Compliance and legal requirements for target markets.
+
+E. RECOMMENDED NEXT DOCUMENT CREATION ORDER
+1. PRD + Scope & Non-functional Requirements.
+2. Full System Architecture + Module Dependency Map.
+3. Full ERD + Data Dictionary.
+4. API Specification.
+5. License Protocol + Desktop SDK.
+6. Payment Integration Specifications.
+7. Security Threat Model + Permission Matrix.
+8. CI/CD, Deployment, Monitoring, Backup/DR.
+9. Test Strategy.
+10. User Manuals and Operational Runbooks.
+
+F. CURRENT STATUS
+The project has a consolidated prompt and a broad set of approved architecture decisions. It is not yet implementation-ready until the full architecture, database schema, API contracts, security model, technology stack and phase-1 acceptance criteria are completed and approved.
