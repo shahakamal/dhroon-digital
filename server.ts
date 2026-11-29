@@ -2,7 +2,6 @@ import compression from 'compression';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { adminRoutes } from './server/routes/admin';
 import { authRoutes } from './server/routes/authRoutes';
 import { organizationRoutes } from './server/routes/organizationRoutes';
@@ -115,6 +114,7 @@ async function startServer() {
   // Vite Dev Middleware or Static Production Build Serving on Port 3000
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

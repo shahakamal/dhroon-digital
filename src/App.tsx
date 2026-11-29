@@ -87,6 +87,7 @@ export default function App() {
     updatedAt: '',
   });
   const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeArticle[]>([]);
+  const [demoPersonasEnabled, setDemoPersonasEnabled] = useState<boolean>(false);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [returnToCheckoutAfterLogin, setReturnToCheckoutAfterLogin] = useState(false);
@@ -103,6 +104,7 @@ export default function App() {
         taxConfig?: TaxConfig;
         knowledgeBase?: KnowledgeArticle[];
         requestSurface: 'SUPER_ADMIN' | 'CUSTOMER_STORE';
+        demoPersonasEnabled?: boolean;
       }>('/api/v1/public/bootstrap');
       setProducts(res.products);
       setReleases(res.releases);
@@ -111,6 +113,9 @@ export default function App() {
       if (res.publicBanner) setPublicBanner(res.publicBanner);
       if (res.taxConfig) setTaxConfig(res.taxConfig);
       if (Array.isArray(res.knowledgeBase)) setKnowledgeBase(res.knowledgeBase);
+      if (typeof res.demoPersonasEnabled === 'boolean') {
+        setDemoPersonasEnabled(res.demoPersonasEnabled);
+      }
       if (res.requestSurface === 'SUPER_ADMIN') {
         setIsSuperAdminSite(true);
       }
@@ -572,6 +577,7 @@ export default function App() {
           <Suspense fallback={<RouteFallback label="Loading sign in..." />}>
             <AuthGate
               isolatedAdminSite={false}
+              demoPersonasEnabled={demoPersonasEnabled}
               superAdminDomain={domainConfig.superAdminDomain}
               onAuthenticated={handleAuthenticated}
               onCancel={() => {

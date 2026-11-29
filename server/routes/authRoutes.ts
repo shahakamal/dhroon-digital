@@ -522,6 +522,10 @@ authRoutes.post('/api/v1/auth/login', authRateLimiter, (req, res) => {
 });
 
 authRoutes.post('/api/v1/auth/demo-session', authRateLimiter, (req, res) => {
+  if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEMO_PERSONAS !== 'true') {
+    res.status(403).json({ error: 'Sandbox demo sessions are disabled in production.' });
+    return;
+  }
   const state = getState();
   const { persona } = req.body as { persona?: 'INDIVIDUAL' | 'ORG_CEO' | 'ORG_ADMIN' };
   const map: Record<string, string> = {

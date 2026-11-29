@@ -6,6 +6,7 @@ import { BrandLogo } from '../common/BrandLogo';
 
 interface AuthGateProps {
   isolatedAdminSite?: boolean;
+  demoPersonasEnabled?: boolean;
   superAdminDomain?: string;
   onAuthenticated: (token: string, user: PublicUser) => void;
   onCancel: () => void;
@@ -13,6 +14,7 @@ interface AuthGateProps {
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   isolatedAdminSite = false,
+  demoPersonasEnabled = false,
   superAdminDomain = 'superadmin.dhroon.digital',
   onAuthenticated,
   onCancel,
@@ -229,8 +231,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   return (
     <div className="min-h-[calc(100vh-65px)] bg-[#F8FAFC] py-12 px-6">
-      <div className="max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-7 bg-white border border-[#E2E8F0] rounded-xl p-6 sm:p-8">
+      <div
+        className={`mx-auto ${
+          demoPersonasEnabled
+            ? 'max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-start'
+            : 'max-w-xl'
+        }`}
+      >
+        <div className={`${demoPersonasEnabled ? 'lg:col-span-7 ' : ''}bg-white border border-[#E2E8F0] rounded-xl p-6 sm:p-8`}>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
             <BrandLogo variant="light" size="sm" label="Vektor Systems" />
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-[#E2E8F0] w-fit">
@@ -469,54 +477,56 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           )}
         </div>
 
-        <div className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-xl p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A] mb-2">
-            <KeyRound className="w-4 h-4 text-[#1E40AF]" />
-            <span>Sandbox Customer & Org Personas</span>
+        {demoPersonasEnabled && (
+          <div className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-xl p-6">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A] mb-2">
+              <KeyRound className="w-4 h-4 text-[#1E40AF]" />
+              <span>Sandbox Customer & Org Personas</span>
+            </div>
+            <p className="text-xs text-[#64748B] leading-relaxed mb-4">
+              Inspect tenant isolation, license device bindings, and single-CEO organization governance
+              using pre-populated customer accounts.
+            </p>
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleDemoPersona('INDIVIDUAL')}
+                className="w-full p-3.5 text-left border border-[#E2E8F0] rounded-lg hover:bg-slate-50 transition-colors"
+              >
+                <div className="text-xs font-semibold text-[#0F172A]">Elena Rostova · Individual Customer</div>
+                <div className="text-[11px] text-[#64748B] mt-0.5">
+                  Owns Vektor StructCAD (Annual) & Vektor Ledger Pro (Lifetime Perpetual)
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleDemoPersona('ORG_CEO')}
+                className="w-full p-3.5 text-left border border-[#E2E8F0] rounded-lg hover:bg-slate-50 transition-colors"
+              >
+                <div className="text-xs font-semibold text-[#0F172A]">Tariq Rahman · Organization CEO</div>
+                <div className="text-[11px] text-[#64748B] mt-0.5">
+                  Sole Owner/CEO of Apex Structural & Builders Ltd. Full governance, billing & succession authority.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleDemoPersona('ORG_ADMIN')}
+                className="w-full p-3.5 text-left border border-[#E2E8F0] rounded-lg hover:bg-slate-50 transition-colors"
+              >
+                <div className="text-xs font-semibold text-[#0F172A]">Nadia Karim · Delegated Branch Admin</div>
+                <div className="text-[11px] text-[#64748B] mt-0.5">
+                  Scoped to Dhaka Head Office. Blocked from permission self-escalation and CEO-only exports.
+                </div>
+              </button>
+            </div>
           </div>
-          <p className="text-xs text-[#64748B] leading-relaxed mb-4">
-            Inspect tenant isolation, license device bindings, and single-CEO organization governance
-            using pre-populated customer accounts.
-          </p>
-
-          <div className="space-y-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleDemoPersona('INDIVIDUAL')}
-              className="w-full p-3.5 text-left border border-[#E2E8F0] rounded-lg hover:bg-slate-50 transition-colors"
-            >
-              <div className="text-xs font-semibold text-[#0F172A]">Elena Rostova · Individual Customer</div>
-              <div className="text-[11px] text-[#64748B] mt-0.5">
-                Owns Vektor StructCAD (Annual) & Vektor Ledger Pro (Lifetime Perpetual)
-              </div>
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleDemoPersona('ORG_CEO')}
-              className="w-full p-3.5 text-left border border-[#E2E8F0] rounded-lg hover:bg-slate-50 transition-colors"
-            >
-              <div className="text-xs font-semibold text-[#0F172A]">Tariq Rahman · Organization CEO</div>
-              <div className="text-[11px] text-[#64748B] mt-0.5">
-                Sole Owner/CEO of Apex Structural & Builders Ltd. Full governance, billing & succession authority.
-              </div>
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleDemoPersona('ORG_ADMIN')}
-              className="w-full p-3.5 text-left border border-[#E2E8F0] rounded-lg hover:bg-slate-50 transition-colors"
-            >
-              <div className="text-xs font-semibold text-[#0F172A]">Nadia Karim · Delegated Branch Admin</div>
-              <div className="text-[11px] text-[#64748B] mt-0.5">
-                Scoped to Dhaka Head Office. Blocked from permission self-escalation and CEO-only exports.
-              </div>
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

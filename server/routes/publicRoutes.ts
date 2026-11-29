@@ -66,9 +66,20 @@ publicRoutes.get('/sitemap.xml', (req, res) => {
   );
 });
 
+publicRoutes.get('/api/v1/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    status: 'ok',
+    service: 'dhroon-digital',
+    uptimeSeconds: Math.floor(process.uptime()),
+  });
+});
+
 publicRoutes.get('/api/v1/public/bootstrap', (req, res) => {
   const state = getState();
   const requestSurface = detectRequestSurface(req, state.domainConfig.superAdminDomain);
+  const demoPersonasEnabled =
+    process.env.NODE_ENV !== 'production' || process.env.ENABLE_DEMO_PERSONAS === 'true';
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     products: state.products.map(sanitizePublicProduct),
@@ -81,6 +92,7 @@ publicRoutes.get('/api/v1/public/bootstrap', (req, res) => {
     taxConfig: state.taxConfig,
     knowledgeBase: state.knowledgeBase.filter((k) => k.published),
     requestSurface,
+    demoPersonasEnabled,
   });
 });
 

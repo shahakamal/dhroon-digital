@@ -12,6 +12,7 @@ services:
       SUPER_ADMIN_PASSCODE: "${SUPER_ADMIN_PASSCODE:-}"
       SESSION_SECRET: "${SESSION_SECRET:-}"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+      ENABLE_DEMO_PERSONAS: "${ENABLE_DEMO_PERSONAS:-false}"
     volumes:
       - dhroon_digital_data:/app/data
 
