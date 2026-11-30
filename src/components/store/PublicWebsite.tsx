@@ -48,7 +48,7 @@ interface PublicWebsiteProps {
   onNavigatePortal: () => void;
   onNavigateLoginForCheckout: () => void;
   onNavigateLogin: () => void;
-  onOrderSuccess: (message: string) => void;
+  onOrderSuccess: (message: string, issuedLicenseKeys?: string[]) => void;
   superAdminDomain: string;
   currency: CurrencyCode;
   onCurrencyChange: (code: CurrencyCode) => void;
@@ -168,7 +168,11 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
     setCheckoutBusy(true);
     try {
       const idempotencyKey = `web_${user.id}_${checkoutNonce}`;
-      const res = await apiRequest<{ order: { orderNumber: string; status: string } }>('/api/v1/orders', {
+      const res = await apiRequest<{
+        order: { orderNumber: string; status: string };
+        licenses?: Array<{ readableLicenseId: string }>;
+        licenseKey?: string | null;
+      }>('/api/v1/orders', {
         method: 'POST',
         token: authToken,
         body: {
@@ -180,6 +184,12 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           idempotencyKey,
         },
       });
+      const issuedKeys =
+        res.licenses && res.licenses.length > 0
+          ? res.licenses.map((l) => l.readableLicenseId)
+          : res.licenseKey
+          ? [res.licenseKey]
+          : [];
       onClearCart();
       setAppliedCoupon(null);
       setPromoInput('');
@@ -189,7 +199,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       onOrderSuccess(
         res.order.status === 'PENDING_VERIFICATION'
           ? `Order ${res.order.orderNumber} submitted! Your license will activate as soon as Super Admin verifies your bank transfer.`
-          : `Order ${res.order.orderNumber} confirmed! Your new license is ready in your portal.`,
+          : `Order ${res.order.orderNumber} confirmed!`,
+        issuedKeys,
       );
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : 'Checkout failed.');

@@ -10,6 +10,7 @@ import { SecuritySupportTab } from './SecuritySupportTab';
 import { RefundRequestModal, ReplaceDeviceModal } from './PortalModals';
 import type { CurrencyCode } from '../../utils/currency';
 import type {
+  DeviceTrialRecord,
   KnowledgeArticle,
   License,
   Order,
@@ -31,6 +32,7 @@ interface PortalOverviewResponse {
   orders: Order[];
   subscriptions: SoftwareSubscription[];
   licenses: License[];
+  deviceTrials?: DeviceTrialRecord[];
   refunds: RefundRequest[];
   tickets: SupportTicket[];
   sessions: UserSessionRecord[];
@@ -44,6 +46,7 @@ interface CustomerPortalProps {
   authToken: string;
   products: SoftwareProduct[];
   currency: CurrencyCode;
+  initialTab?: PortalTab;
   onCurrencyChange: (code: CurrencyCode) => void;
   onRefreshBootstrap: () => void;
   onUserUpdated: (user: PublicUser) => void;
@@ -55,14 +58,19 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   authToken,
   products,
   currency,
+  initialTab = 'SUBSCRIPTIONS',
   onCurrencyChange,
   onUserUpdated,
 }) => {
   const [data, setData] = useState<PortalOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<PortalTab>('SUBSCRIPTIONS');
+  const [tab, setTab] = useState<PortalTab>(initialTab);
   const [orgSubTab, setOrgSubTab] = useState<OrgSubTab>('MEMBERS');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   const onUserUpdatedRef = useRef(onUserUpdated);
   useEffect(() => {
@@ -673,6 +681,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         {tab === 'LICENSES' && (
           <LicensesOfflineTab
             licenses={licenses}
+            deviceTrials={data.deviceTrials ?? []}
             deviceNames={deviceNames}
             onDeviceNameChange={(licenseId, name) => setDeviceNames((p) => ({ ...p, [licenseId]: name }))}
             onActivateDevice={handleActivateDevice}

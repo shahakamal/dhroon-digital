@@ -274,7 +274,7 @@ authRoutes.post('/api/v1/auth/admin/login', authRateLimiter, (req, res) => {
 
 authRoutes.post('/api/v1/auth/register', authRateLimiter, (req, res) => {
   const state = getState();
-  const { fullName, email, mobile, password, accountType, orgName, orgType, country, address } = req.body as {
+  const { fullName, email, mobile, password, accountType, orgName, orgType, country, address, clientType } = req.body as {
     fullName?: unknown;
     email?: unknown;
     mobile?: unknown;
@@ -284,7 +284,9 @@ authRoutes.post('/api/v1/auth/register', authRateLimiter, (req, res) => {
     orgType?: unknown;
     country?: unknown;
     address?: unknown;
+    clientType?: unknown;
   };
+  const isDesktopClient = clientType === 'DESKTOP_APP';
 
   if (
     typeof fullName !== 'string' ||
@@ -444,7 +446,7 @@ authRoutes.post('/api/v1/auth/register', authRateLimiter, (req, res) => {
   state.sessionsByUser[userId] = [
     {
       id: sessionId,
-      deviceLabel: 'Web Browser Session',
+      deviceLabel: isDesktopClient ? 'DhroonPOS Desktop Client' : 'Web Browser Session',
       ipApprox: 'Verified Client',
       createdAt: new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
@@ -464,18 +466,26 @@ authRoutes.post('/api/v1/auth/register', authRateLimiter, (req, res) => {
   });
   saveState(state);
 
-  const token = signAuthToken({
-    userId,
-    role: newUser.role,
-    sessionId,
-    mfaVerified: true,
-  });
+  const token = signAuthToken(
+    {
+      userId,
+      role: newUser.role,
+      sessionId,
+      mfaVerified: true,
+    },
+    isDesktopClient ? 1000 * 60 * 60 * 24 * 30 : undefined,
+  );
   res.status(201).json({ token, user: sanitizeUser(newUser) });
 });
 
 authRoutes.post('/api/v1/auth/login', authRateLimiter, (req, res) => {
   const state = getState();
-  const { identifier, password } = req.body as { identifier?: unknown; password?: unknown };
+  const { identifier, password, clientType } = req.body as {
+    identifier?: unknown;
+    password?: unknown;
+    clientType?: unknown;
+  };
+  const isDesktopClient = clientType === 'DESKTOP_APP';
   if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
     res.status(400).json({ error: 'Email or mobile and password are required.' });
     return;
@@ -500,7 +510,7 @@ authRoutes.post('/api/v1/auth/login', authRateLimiter, (req, res) => {
   });
   state.sessionsByUser[user.id].unshift({
     id: sessionId,
-    deviceLabel: 'Web Portal · Active Browser',
+    deviceLabel: isDesktopClient ? 'DhroonPOS Desktop Client' : 'Web Portal · Active Browser',
     ipApprox: 'Current Session',
     createdAt: new Date().toISOString(),
     lastActiveAt: new Date().toISOString(),
@@ -511,12 +521,15 @@ authRoutes.post('/api/v1/auth/login', authRateLimiter, (req, res) => {
     state.sessionsByUser[user.id].length = 15;
   }
 
-  const token = signAuthToken({
-    userId: user.id,
-    role: user.role,
-    sessionId,
-    mfaVerified: true,
-  });
+  const token = signAuthToken(
+    {
+      userId: user.id,
+      role: user.role,
+      sessionId,
+      mfaVerified: true,
+    },
+    isDesktopClient && user.role !== 'SUPER_ADMIN' ? 1000 * 60 * 60 * 24 * 30 : undefined,
+  );
   saveState(state);
   res.json({ token, user: sanitizeUser(user) });
 });

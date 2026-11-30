@@ -92,6 +92,9 @@ export default function App() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [returnToCheckoutAfterLogin, setReturnToCheckoutAfterLogin] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [issuedLicenseKeys, setIssuedLicenseKeys] = useState<string[]>([]);
+  const [copiedBannerKey, setCopiedBannerKey] = useState<string | null>(null);
+  const [portalInitialTab, setPortalInitialTab] = useState<'SUBSCRIPTIONS' | 'LICENSES'>('SUBSCRIPTIONS');
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -520,10 +523,41 @@ export default function App() {
       )}
 
       {bannerMessage && (
-        <div className="bg-emerald-50 border-b border-emerald-200 px-6 py-3 text-xs text-emerald-900">
-          <div className="max-w-[1140px] mx-auto flex items-center justify-between gap-4">
-            <span>{bannerMessage}</span>
-            <button type="button" onClick={() => setBannerMessage(null)} className="underline shrink-0">
+        <div className="bg-emerald-50 border-b border-emerald-200 px-6 py-3.5 text-xs text-emerald-950">
+          <div className="max-w-[1140px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="font-medium">{bannerMessage}</div>
+              {issuedLicenseKeys.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-emerald-800">Your License Key (paste in desktop app to unlock):</span>
+                  {issuedLicenseKeys.map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(key);
+                        setCopiedBannerKey(key);
+                        setTimeout(() => setCopiedBannerKey(null), 2000);
+                      }}
+                      className="inline-flex items-center gap-2 px-2.5 py-1 bg-white border border-emerald-300 rounded-md font-mono font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <span>{key}</span>
+                      <span className="text-[11px] font-sans font-medium text-emerald-700">
+                        {copiedBannerKey === key ? 'Copied!' : 'Copy'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setBannerMessage(null);
+                setIssuedLicenseKeys([]);
+              }}
+              className="underline shrink-0 self-start sm:self-center"
+            >
               Dismiss
             </button>
           </div>
@@ -546,7 +580,10 @@ export default function App() {
             onAddToCart={handleAddToCart}
             onRemoveFromCart={handleRemoveFromCart}
             onClearCart={() => setCart([])}
-            onNavigatePortal={() => setRoute('PORTAL')}
+            onNavigatePortal={() => {
+              setPortalInitialTab('SUBSCRIPTIONS');
+              setRoute('PORTAL');
+            }}
             onNavigateLoginForCheckout={() => {
               setReturnToCheckoutAfterLogin(true);
               setRoute('LOGIN');
@@ -555,9 +592,11 @@ export default function App() {
               setReturnToCheckoutAfterLogin(false);
               setRoute('LOGIN');
             }}
-            onOrderSuccess={(msg) => {
+            onOrderSuccess={(msg, keys) => {
               setBannerMessage(msg);
+              setIssuedLicenseKeys(keys ?? []);
               if (currentUser && currentUser.role !== 'SUPER_ADMIN') {
+                setPortalInitialTab(keys && keys.length > 0 ? 'LICENSES' : 'SUBSCRIPTIONS');
                 setRoute('PORTAL');
               }
             }}
@@ -594,6 +633,7 @@ export default function App() {
               authToken={authToken}
               products={products}
               currency={currency}
+              initialTab={portalInitialTab}
               onCurrencyChange={setCurrency}
               onRefreshBootstrap={loadBootstrap}
               onUserUpdated={setCurrentUser}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, RotateCcw, Search } from 'lucide-react';
+import { Check, Copy, Link2, Lock, RotateCcw, Search } from 'lucide-react';
 import type { AdminPermission, DeviceTrialRecord, HardwareTolerance, License } from '../../types';
 import { ADMIN_UI } from './constants';
 
@@ -31,7 +31,14 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED'>('ALL');
   const [lockReasonInputs, setLockReasonInputs] = useState<Record<string, string>>({});
+  const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const canControlLicenses = hasPermission('licenses:control');
+
+  const copyText = (val: string) => {
+    navigator.clipboard?.writeText(val);
+    setCopiedValue(val);
+    setTimeout(() => setCopiedValue(null), 1800);
+  };
 
   const filteredLicenses = licenses.filter((lic) => {
     if (statusFilter !== 'ALL' && lic.status !== statusFilter) return false;
@@ -58,6 +65,40 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
           <span>Read-only access: your role does not include license state or workstation control permissions.</span>
         </div>
       )}
+
+      {/* Quick Account-Gated App Connection Card */}
+      <div className={`${ADMIN_UI.card} p-5 space-y-3`}>
+        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+          <Link2 className="w-4 h-4 text-[#1E40AF]" />
+          <span>Account-Gated Desktop App Connection (Anti-Bypass 14-Day Trial + License)</span>
+        </div>
+        <p className="text-xs text-slate-500">
+          Desktop apps stay <strong>locked by default</strong> without a verified <code>dhroon.digital</code> account. Users sign in via <code>POST /api/v1/auth/login</code>, then call <code>POST /api/v1/app-client/check</code> to unlock <strong>one 14-day trial per account &amp; per PC</strong>, after which it locks again until paid.
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+          {[
+            { label: 'Single API Endpoint (POST)', value: 'https://dhroon.digital/api/v1/app-client/check' },
+            { label: 'DhroonPOS Product ID', value: 'prod_dhroonpos' },
+            { label: 'Active Test License Key', value: 'VK-DHR-2026-TEST-1001' },
+            { label: 'Locked Test Machine ID', value: 'DHROONPOS-LOCKED-TEST' },
+          ].map((item) => (
+            <div key={item.label} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+              <div className="text-[11px] text-slate-500">{item.label}</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-semibold text-slate-900 truncate">{item.value}</span>
+                <button
+                  type="button"
+                  onClick={() => copyText(item.value)}
+                  className="shrink-0 text-[#1E40AF] hover:text-[#1E3A8A] cursor-pointer"
+                  title={`Copy ${item.label}`}
+                >
+                  {copiedValue === item.value ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
 
       <div className={`${ADMIN_UI.card} overflow-hidden`}>
         <div className={ADMIN_UI.cardHeader}>
@@ -112,7 +153,16 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
                 <div key={lic.id} className="px-6 py-4 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <div className="font-mono font-semibold text-slate-900">{lic.readableLicenseId}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-slate-900">{lic.readableLicenseId}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(lic.readableLicenseId)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#1E40AF] bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer"
+                        >
+                          {copiedValue === lic.readableLicenseId ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
                       <div className="text-slate-500 mt-0.5 tabular-nums">
                         {lic.productName} · {activeCount} / {lic.deviceLimit} PCs · Quota:{' '}
                         <span className="font-mono text-slate-700">
@@ -294,7 +344,7 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
                       <span className="font-mono text-[11px] text-slate-400">v{trial.appVersion}</span>
                     </div>
                     <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                      Machine ID: {trial.machineId} · Trial ends: {trial.expiresAt.slice(0, 10)} · Last seen:{' '}
+                      {trial.accountEmail ? `Account: ${trial.accountEmail} · ` : ''}Machine ID: {trial.machineId} · Trial ends: {trial.expiresAt.slice(0, 10)} · Last seen:{' '}
                       {trial.lastSeenAt.slice(0, 16).replace('T', ' ')} UTC
                     </div>
                     {trial.lockReason && (

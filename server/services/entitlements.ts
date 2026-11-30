@@ -128,9 +128,10 @@ export function buildAppEnforcementPayload(params: {
   };
 }
 
-export function provisionEntitlementsForOrder(order: Order, actorName: string): void {
+export function provisionEntitlementsForOrder(order: Order, actorName: string): License[] {
   const state = getState();
   const now = new Date();
+  const createdLicenses: License[] = [];
 
   for (const item of order.items) {
     const product = state.products.find((p) => p.id === item.productId);
@@ -198,6 +199,7 @@ export function provisionEntitlementsForOrder(order: Order, actorName: string): 
       offlineGraceDays: pkg.offlineGraceDays,
     };
     state.licenses.push(license);
+    createdLicenses.push(license);
 
     appendAuditLog(state, {
       actorId: order.accountId,
@@ -209,6 +211,8 @@ export function provisionEntitlementsForOrder(order: Order, actorName: string): 
       summary: `Issued license ${license.readableLicenseId} for ${product.name} (${pkg.name}) from verified order ${order.orderNumber}.`,
     });
   }
+
+  return createdLicenses;
 }
 
 export function recordFailedLoginAlert(

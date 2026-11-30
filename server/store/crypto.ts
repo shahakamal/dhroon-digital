@@ -47,14 +47,17 @@ export function generateLicenseCredentials(productCode: string): {
   return { readableLicenseId, rawToken, tokenFingerprint };
 }
 
-export function signAuthToken(payload: {
-  userId: string;
-  role: UserRole;
-  sessionId: string;
-  mfaVerified: boolean;
-}): string {
+export function signAuthToken(
+  payload: {
+    userId: string;
+    role: UserRole;
+    sessionId: string;
+    mfaVerified: boolean;
+  },
+  ttlMs = 1000 * 60 * 60 * 8,
+): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const exp = Date.now() + 1000 * 60 * 60 * 8; // 8 hours
+  const exp = Date.now() + ttlMs;
   const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString('base64url');
   const sig = crypto
     .createHmac('sha256', SESSION_SIGNING_KEY)
@@ -89,4 +92,14 @@ export function verifyAuthToken(token: string): {
   } catch {
     return null;
   }
+}
+
+export function signAppEntitlementToken(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'APP_ENTITLEMENT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`${header}.${body}`)
+    .digest('base64url');
+  return `${header}.${body}.${sig}`;
 }

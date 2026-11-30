@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import fs from 'fs';
 import type { AccountRecoveryRequest, DeviceTrialRecord } from '../../src/types';
@@ -8,7 +9,14 @@ import {
   publicActionRateLimiter,
 } from '../middleware/auth';
 import { buildAppEnforcementPayload, detectRequestSurface } from '../services/entitlements';
-import { appendAuditLog, generateId, getState, saveState, verifyAuthToken } from '../store';
+import {
+  appendAuditLog,
+  generateId,
+  getState,
+  saveState,
+  signAppEntitlementToken,
+  verifyAuthToken,
+} from '../store';
 import {
   resolveSafeInstallerPath,
   sanitizePublicProduct,
@@ -286,22 +294,45 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
     productId?: unknown;
+    product?: unknown;
     machineId?: unknown;
     deviceName?: unknown;
     appVersion?: unknown;
+    osVersion?: unknown;
     licenseKey?: unknown;
   };
 
-  const productId = typeof body.productId === 'string' ? body.productId.trim() : '';
-  const product = state.products.find((p) => p.id === productId);
+  const rawProductRef =
+    typeof body.productId === 'string' && body.productId.trim()
+      ? body.productId.trim()
+      : typeof body.product === 'string' && body.product.trim()
+      ? body.product.trim()
+      : '';
+  const normalizedProductRef = rawProductRef.toLowerCase();
+  const product = state.products.find(
+    (p) =>
+      p.id.toLowerCase() === normalizedProductRef ||
+      p.slug.toLowerCase() === normalizedProductRef ||
+      p.name.toLowerCase() === normalizedProductRef,
+  );
   if (!product) {
     res.status(404).json({ error: 'Software product not found.' });
     return;
   }
 
-  const machineId = typeof body.machineId === 'string' ? body.machineId.trim() : '';
-  if (!/^[a-zA-Z0-9._:-]{6,128}$/.test(machineId)) {
-    res.status(400).json({ error: 'Valid machineId (6-128 alphanumeric or hyphen characters) is required.' });
+  const rawMachineSource =
+    typeof body.machineId === 'string' && body.machineId.trim()
+      ? body.machineId.trim()
+      : typeof body.deviceName === 'string' && body.deviceName.trim()
+      ? body.deviceName.trim()
+      : '';
+  const machineId = rawMachineSource
+    .replace(/\s+/g, '-')
+    .replace(/[^a-zA-Z0-9._:-]/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 128);
+  if (machineId.length < 3) {
+    res.status(400).json({ error: 'Valid machineId or deviceName (at least 3 characters) is required.' });
     return;
   }
 
@@ -313,18 +344,25 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
     typeof body.appVersion === 'string' && body.appVersion.trim()
       ? body.appVersion.trim().slice(0, 32)
       : product.latestVersion;
+  const osVersion =
+    typeof body.osVersion === 'string' && body.osVersion.trim()
+      ? body.osVersion.trim().slice(0, 64)
+      : 'Desktop Client';
   const licenseKeyInput = typeof body.licenseKey === 'string' ? body.licenseKey.trim().toUpperCase() : '';
   const nowIso = new Date().toISOString();
 
-  // Optional authenticated customer context (never required for free trial check)
+  // Authenticated customer account (REQUIRED to start or use free trial)
+  let authedUser: ReturnType<typeof getState>['users'][number] | null = null;
   let authedUserId: string | null = null;
   let authedOrgId: string | undefined;
+  let sessionExpired = false;
   const bearer = getBearerToken(req);
   if (bearer) {
     const tokenPayload = verifyAuthToken(bearer);
     if (tokenPayload && !state.revokedSessionIds.includes(tokenPayload.sessionId)) {
       const user = state.users.find((u) => u.id === tokenPayload.userId);
       if (user) {
+        authedUser = user;
         authedUserId = user.id;
         if (user.organizationId) {
           const org = state.organizations.find((o) => o.id === user.organizationId);
@@ -332,11 +370,15 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
             authedOrgId = org.id;
           }
         }
+      } else {
+        sessionExpired = true;
       }
+    } else {
+      sessionExpired = true;
     }
   }
 
-  // Match license via explicit licenseKey or authenticated account ownership
+  // Match paid license strictly by cryptographic readableLicenseId (VK-...) or authenticated ownership
   let matchedLicense = licenseKeyInput
     ? state.licenses.find(
         (l) => l.productId === product.id && l.readableLicenseId.toUpperCase() === licenseKeyInput,
@@ -352,27 +394,48 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
     matchedLicense = ownedLicenses.find((l) => l.status === 'ACTIVE') ?? ownedLicenses[0];
   }
 
-  let trial = state.deviceTrials.find((t) => t.productId === product.id && t.machineId === machineId);
+  let machineTrial = state.deviceTrials.find(
+    (t) =>
+      t.productId === product.id &&
+      (t.machineId === machineId || (t.seenMachineIds?.includes(machineId) ?? false)),
+  );
+
+  const buildSignedMeta = (extra: Record<string, unknown>) => ({
+    serverTime: nowIso,
+    entitlementToken: signAppEntitlementToken({
+      productId: product.id,
+      machineId,
+      accountId: authedUserId,
+      issuedAt: nowIso,
+      ...extra,
+    }),
+  });
 
   if (licenseKeyInput && !matchedLicense) {
-    if (trial) {
-      trial.lastSeenAt = nowIso;
-      trial.deviceName = deviceName;
-      trial.appVersion = appVersion;
+    if (machineTrial) {
+      machineTrial.lastSeenAt = nowIso;
+      machineTrial.deviceName = deviceName;
+      machineTrial.appVersion = appVersion;
       saveState(state);
     }
+    const payload = buildAppEnforcementPayload({
+      status: 'PAYMENT_REQUIRED',
+      productId: product.id,
+      productName: product.name,
+      primaryDomain: state.domainConfig.primaryDomain,
+      allowedOfflineFeatures: [],
+      reason: `License key "${licenseKeyInput}" was not recognized for ${product.name}. Sign in with your dhroon.digital account or enter a valid License ID to unlock.`,
+    });
     res.json({
+      unlocked: false,
+      accountRequired: !authedUser,
+      licenseKey: null,
+      licenseId: null,
       productId: product.id,
       productName: product.name,
       machineId,
-      ...buildAppEnforcementPayload({
-        status: 'PAYMENT_REQUIRED',
-        productId: product.id,
-        productName: product.name,
-        primaryDomain: state.domainConfig.primaryDomain,
-        allowedOfflineFeatures: [],
-        reason: `License key "${licenseKeyInput}" was not recognized for ${product.name}. Complete payment or enter a valid License ID to unlock.`,
-      }),
+      ...buildSignedMeta({ status: payload.status, unlocked: false }),
+      ...payload,
     });
     return;
   }
@@ -387,70 +450,204 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
       subExpired;
 
     if (licenseBlocked) {
-      if (trial) {
-        trial.lastSeenAt = nowIso;
-        trial.deviceName = deviceName;
-        trial.appVersion = appVersion;
+      if (machineTrial) {
+        machineTrial.lastSeenAt = nowIso;
+        machineTrial.deviceName = deviceName;
+        machineTrial.appVersion = appVersion;
         saveState(state);
       }
+      const payload = buildAppEnforcementPayload({
+        status: 'FULL_LOCK',
+        productId: product.id,
+        productName: product.name,
+        primaryDomain: state.domainConfig.primaryDomain,
+        allowedOfflineFeatures: [],
+        reason: subExpired
+          ? `${product.name} subscription expired. Renew payment to unlock the workspace. Your local data remains intact.`
+          : `${product.name} license (${matchedLicense.readableLicenseId}) is ${matchedLicense.status}. Payment or reactivation is required to unlock.`,
+      });
       res.json({
+        unlocked: false,
+        accountRequired: false,
+        licenseKey: matchedLicense.readableLicenseId,
+        licenseId: matchedLicense.id,
         productId: product.id,
         productName: product.name,
         machineId,
-        ...buildAppEnforcementPayload({
+        ...buildSignedMeta({ status: payload.status, unlocked: false, licenseId: matchedLicense.id }),
+        ...payload,
+      });
+      return;
+    }
+
+    // Auto-bind this computer seat strictly within deviceLimit
+    const shortMachineKey = machineId.slice(0, 32);
+    const activeDevices = matchedLicense.devices.filter((d) => d.status === 'ACTIVE');
+    const existingDevice = activeDevices.find(
+      (d) => d.deviceId.toLowerCase() === shortMachineKey.toLowerCase(),
+    );
+
+    if (existingDevice) {
+      existingDevice.lastValidatedAt = nowIso;
+    } else {
+      if (activeDevices.length >= matchedLicense.deviceLimit) {
+        const payload = buildAppEnforcementPayload({
           status: 'FULL_LOCK',
           productId: product.id,
           productName: product.name,
           primaryDomain: state.domainConfig.primaryDomain,
           allowedOfflineFeatures: [],
-          reason: subExpired
-            ? `${product.name} subscription expired. Renew payment to unlock the workspace. Your local data remains intact.`
-            : `${product.name} license (${matchedLicense.readableLicenseId}) is ${matchedLicense.status}. Payment or reactivation is required to unlock.`,
-        }),
+          reason: `Device limit reached (${activeDevices.length}/${matchedLicense.deviceLimit}) for ${matchedLicense.readableLicenseId}. Deactivate an old PC in Customer Portal or upgrade your plan.`,
+        });
+        res.json({
+          unlocked: false,
+          accountRequired: false,
+          licenseKey: matchedLicense.readableLicenseId,
+          licenseId: matchedLicense.id,
+          activeDevices: activeDevices.length,
+          deviceLimit: matchedLicense.deviceLimit,
+          productId: product.id,
+          productName: product.name,
+          machineId,
+          ...buildSignedMeta({ status: payload.status, unlocked: false, licenseId: matchedLicense.id }),
+          ...payload,
+        });
+        return;
+      }
+
+      matchedLicense.devices.push({
+        id: generateId('dev'),
+        deviceId: shortMachineKey,
+        deviceName: deviceName.toUpperCase(),
+        osVersion,
+        hardwareFingerprint: `HWFP-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        status: 'ACTIVE',
+        activatedAt: nowIso,
+        lastValidatedAt: nowIso,
       });
-      return;
     }
 
     matchedLicense.lastOnlineValidationAt = nowIso;
-    if (trial) {
-      trial.status = 'PAID_CONVERTED';
-      trial.forceLockedByAdmin = false;
-      trial.lockReason = undefined;
-      trial.linkedLicenseId = matchedLicense.id;
-      trial.lastSeenAt = nowIso;
-      trial.deviceName = deviceName;
-      trial.appVersion = appVersion;
+    if (machineTrial) {
+      machineTrial.status = 'PAID_CONVERTED';
+      machineTrial.forceLockedByAdmin = false;
+      machineTrial.lockReason = undefined;
+      machineTrial.linkedLicenseId = matchedLicense.id;
+      machineTrial.lastSeenAt = nowIso;
+      machineTrial.deviceName = deviceName;
+      machineTrial.appVersion = appVersion;
     }
     saveState(state);
 
+    const updatedActiveCount = matchedLicense.devices.filter((d) => d.status === 'ACTIVE').length;
+    const payload = buildAppEnforcementPayload({
+      status: 'ONLINE_VALIDATED',
+      productId: product.id,
+      productName: product.name,
+      primaryDomain: state.domainConfig.primaryDomain,
+      allowedOfflineFeatures: pkg?.offlineAllowedFeatures ?? ['Full Licensed Features'],
+      expiresAt: sub?.expiresAt,
+      graceRemainingDays: matchedLicense.offlineGraceDays,
+    });
     res.json({
+      unlocked: true,
+      accountRequired: false,
+      licenseKey: matchedLicense.readableLicenseId,
+      licenseId: matchedLicense.id,
+      activeDevices: updatedActiveCount,
+      deviceLimit: matchedLicense.deviceLimit,
       productId: product.id,
       productName: product.name,
       machineId,
       nextRequiredValidationDays: pkg?.validationIntervalDays ?? 14,
       graceLimitDays: matchedLicense.offlineGraceDays,
-      ...buildAppEnforcementPayload({
-        status: 'ONLINE_VALIDATED',
-        productId: product.id,
-        productName: product.name,
-        primaryDomain: state.domainConfig.primaryDomain,
-        allowedOfflineFeatures: pkg?.offlineAllowedFeatures ?? ['Full Licensed Features'],
-        expiresAt: sub?.expiresAt,
-        graceRemainingDays: matchedLicense.offlineGraceDays,
+      ...buildSignedMeta({
+        status: payload.status,
+        unlocked: true,
+        licenseId: matchedLicense.id,
+        expiresAt: sub?.expiresAt ?? null,
       }),
+      ...payload,
     });
     return;
   }
 
-  // Unpaid download / trial lifecycle tracking per machineId
-  if (!trial) {
-    const trialDays = product.trialEnabled ? Math.max(0, product.trialDays) : 0;
-    const expiresAt = new Date(Date.now() + trialDays * 86400_000).toISOString();
-    trial = {
-      id: generateId('trl'),
+  // NO ACCOUNT = NO ACCESS (Hard Lock: user MUST create/sign into a dhroon.digital account to get 14-day trial)
+  if (!authedUser) {
+    const cleanDomain = (state.domainConfig.primaryDomain || 'dhroon.digital').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const payload = buildAppEnforcementPayload({
+      status: 'PAYMENT_REQUIRED',
+      productId: product.id,
+      productName: product.name,
+      primaryDomain: state.domainConfig.primaryDomain,
+      allowedOfflineFeatures: [],
+      reason: `A verified ${cleanDomain} account is required before opening ${product.name}. Create a free account or sign in to start your 1-time 14-day trial.`,
+    });
+    payload.accountRequired = true;
+    payload.popup.title = 'Dhroon Digital Account Required';
+    payload.popup.ctaLabel = 'Create Account / Sign In';
+    payload.persistentBanner.text = `${product.name} is locked until you sign in with a ${cleanDomain} account. Create an account to start your 14-day trial, or complete payment to unlock.`;
+
+    res.json({
+      unlocked: false,
+      accountRequired: true,
+      sessionExpired,
+      licenseKey: null,
+      licenseId: null,
       productId: product.id,
       productName: product.name,
       machineId,
+      ...buildSignedMeta({ status: payload.status, unlocked: false, accountRequired: true }),
+      ...payload,
+    });
+    return;
+  }
+
+  // ANTI-BYPASS RULE 1: One 14-day free trial per physical machineId (prevents creating multiple fake accounts on same PC)
+  if (machineTrial && machineTrial.accountId && machineTrial.accountId !== authedUser.id) {
+    machineTrial.lastSeenAt = nowIso;
+    saveState(state);
+    const payload = buildAppEnforcementPayload({
+      status: 'PAYMENT_REQUIRED',
+      productId: product.id,
+      productName: product.name,
+      primaryDomain: state.domainConfig.primaryDomain,
+      allowedOfflineFeatures: [],
+      expiresAt: machineTrial.expiresAt,
+      reason: `This computer has already used its 1-time 14-day free trial under another account. Complete payment on dhroon.digital to unlock ${product.name}.`,
+    });
+    res.json({
+      unlocked: false,
+      accountRequired: false,
+      licenseKey: null,
+      licenseId: null,
+      productId: product.id,
+      productName: product.name,
+      machineId,
+      trialId: machineTrial.id,
+      ...buildSignedMeta({ status: payload.status, unlocked: false }),
+      ...payload,
+    });
+    return;
+  }
+
+  // ANTI-BYPASS RULE 2: One 14-day free trial per dhroon.digital account (changing machineId never resets the 14-day clock)
+  const accountTrial = state.deviceTrials.find(
+    (t) => t.productId === product.id && t.accountId === authedUser!.id,
+  );
+  const canonicalTrial = accountTrial ?? machineTrial;
+
+  if (!canonicalTrial) {
+    const trialDays = product.trialEnabled ? Math.max(0, product.trialDays) : 0;
+    const expiresAt = new Date(Date.now() + trialDays * 86400_000).toISOString();
+    machineTrial = {
+      id: generateId('trl'),
+      productId: product.id,
+      productName: product.name,
+      accountId: authedUser.id,
+      accountEmail: authedUser.email,
+      machineId,
+      seenMachineIds: [machineId],
       deviceName,
       appVersion,
       startedAt: nowIso,
@@ -459,57 +656,77 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
       status: trialDays > 0 ? 'TRIAL_ACTIVE' : 'TRIAL_EXPIRED',
       forceLockedByAdmin: false,
     };
-    state.deviceTrials.unshift(trial);
+    state.deviceTrials.unshift(machineTrial);
   } else {
-    trial.lastSeenAt = nowIso;
-    trial.deviceName = deviceName;
-    trial.appVersion = appVersion;
+    if (!canonicalTrial.accountId) {
+      canonicalTrial.accountId = authedUser.id;
+      canonicalTrial.accountEmail = authedUser.email;
+    }
+    const seen = new Set(canonicalTrial.seenMachineIds ?? [canonicalTrial.machineId]);
+    seen.add(machineId);
+    canonicalTrial.seenMachineIds = Array.from(seen).slice(0, 20);
+    canonicalTrial.lastSeenAt = nowIso;
+    canonicalTrial.deviceName = deviceName;
+    canonicalTrial.appVersion = appVersion;
+    machineTrial = canonicalTrial;
   }
 
-  const trialExpired = !product.trialEnabled || Date.now() > Date.parse(trial.expiresAt);
-  if (trial.forceLockedByAdmin || trialExpired) {
-    trial.status = trial.forceLockedByAdmin ? 'LOCKED_BY_ADMIN' : 'TRIAL_EXPIRED';
+  const trialExpired = !product.trialEnabled || Date.now() > Date.parse(machineTrial.expiresAt);
+  if (machineTrial.forceLockedByAdmin || trialExpired) {
+    machineTrial.status = machineTrial.forceLockedByAdmin ? 'LOCKED_BY_ADMIN' : 'TRIAL_EXPIRED';
     saveState(state);
 
+    const payload = buildAppEnforcementPayload({
+      status: 'PAYMENT_REQUIRED',
+      productId: product.id,
+      productName: product.name,
+      primaryDomain: state.domainConfig.primaryDomain,
+      allowedOfflineFeatures: [],
+      expiresAt: machineTrial.expiresAt,
+      reason: machineTrial.forceLockedByAdmin
+        ? machineTrial.lockReason ||
+          `${product.name} has been locked by the backend administrator pending payment verification. Local cafe/restaurant data is preserved.`
+        : `Your 14-day free trial on ${authedUser.email} has ended. Complete payment to reopen the main workspace. None of your local data will be deleted.`,
+    });
     res.json({
+      unlocked: false,
+      accountRequired: false,
+      licenseKey: null,
+      licenseId: null,
       productId: product.id,
       productName: product.name,
       machineId,
-      trialId: trial.id,
-      ...buildAppEnforcementPayload({
-        status: 'PAYMENT_REQUIRED',
-        productId: product.id,
-        productName: product.name,
-        primaryDomain: state.domainConfig.primaryDomain,
-        allowedOfflineFeatures: [],
-        expiresAt: trial.expiresAt,
-        reason: trial.forceLockedByAdmin
-          ? trial.lockReason ||
-            `${product.name} has been locked by the backend administrator pending payment verification. Local cafe/restaurant data is preserved.`
-          : `${product.name} free trial has ended. Complete payment to reopen the main workspace. None of your local data will be deleted.`,
-      }),
+      trialId: machineTrial.id,
+      ...buildSignedMeta({ status: payload.status, unlocked: false, expiresAt: machineTrial.expiresAt }),
+      ...payload,
     });
     return;
   }
 
-  trial.status = 'TRIAL_ACTIVE';
-  const trialDaysRemaining = Math.max(1, Math.ceil((Date.parse(trial.expiresAt) - Date.now()) / 86400_000));
+  machineTrial.status = 'TRIAL_ACTIVE';
+  const trialDaysRemaining = Math.max(1, Math.ceil((Date.parse(machineTrial.expiresAt) - Date.now()) / 86400_000));
   saveState(state);
 
+  const payload = buildAppEnforcementPayload({
+    status: 'TRIAL_ACTIVE',
+    productId: product.id,
+    productName: product.name,
+    primaryDomain: state.domainConfig.primaryDomain,
+    allowedOfflineFeatures: product.packages[0]?.offlineAllowedFeatures ?? ['Full Trial Mode'],
+    trialDaysRemaining,
+    expiresAt: machineTrial.expiresAt,
+  });
   res.json({
+    unlocked: true,
+    accountRequired: false,
+    licenseKey: null,
+    licenseId: null,
     productId: product.id,
     productName: product.name,
     machineId,
-    trialId: trial.id,
-    ...buildAppEnforcementPayload({
-      status: 'TRIAL_ACTIVE',
-      productId: product.id,
-      productName: product.name,
-      primaryDomain: state.domainConfig.primaryDomain,
-      allowedOfflineFeatures: product.packages[0]?.offlineAllowedFeatures ?? ['Full Trial Mode'],
-      trialDaysRemaining,
-      expiresAt: trial.expiresAt,
-    }),
+    trialId: machineTrial.id,
+    ...buildSignedMeta({ status: payload.status, unlocked: true, expiresAt: machineTrial.expiresAt }),
+    ...payload,
   });
 });
 

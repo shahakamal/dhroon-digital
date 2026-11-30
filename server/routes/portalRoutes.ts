@@ -48,6 +48,7 @@ portalRoutes.get('/api/v1/portal/overview', requireAuth, (req: AuthedRequest, re
     org ? t.organizationId === org.id : !user.organizationId && t.accountId === user.id,
   );
   const sessions = state.sessionsByUser[user.id] ?? [];
+  const deviceTrials = state.deviceTrials.filter((t) => t.accountId === user.id);
 
   let scopedOrg = org;
   if (org && user.role === 'ORG_ADMIN') {
@@ -65,6 +66,7 @@ portalRoutes.get('/api/v1/portal/overview', requireAuth, (req: AuthedRequest, re
     orders,
     subscriptions,
     licenses,
+    deviceTrials,
     refunds,
     tickets,
     sessions,
@@ -110,7 +112,13 @@ portalRoutes.post('/api/v1/orders', requireAuth, (req: AuthedRequest, res) => {
       : generateId('idem');
   const existing = state.orders.find((o) => o.idempotencyKey === idem && o.accountId === user.id);
   if (existing) {
-    res.json({ order: existing, deduplicated: true });
+    const existingLicenses = state.licenses.filter((l) => l.subscriptionId.startsWith(`sub_${existing.id}_`));
+    res.json({
+      order: existing,
+      licenses: existingLicenses,
+      licenseKey: existingLicenses[0]?.readableLicenseId ?? null,
+      deduplicated: true,
+    });
     return;
   }
 
@@ -220,8 +228,9 @@ portalRoutes.post('/api/v1/orders', requireAuth, (req: AuthedRequest, res) => {
 
   state.orders.unshift(order);
 
+  let issuedLicenses: ReturnType<typeof provisionEntitlementsForOrder> = [];
   if (!isManual) {
-    provisionEntitlementsForOrder(order, user.fullName);
+    issuedLicenses = provisionEntitlementsForOrder(order, user.fullName);
   } else {
     appendAuditLog(state, {
       actorId: user.id,
@@ -235,7 +244,12 @@ portalRoutes.post('/api/v1/orders', requireAuth, (req: AuthedRequest, res) => {
   }
 
   saveState(state);
-  res.status(201).json({ order, deduplicated: false });
+  res.status(201).json({
+    order,
+    licenses: issuedLicenses,
+    licenseKey: issuedLicenses[0]?.readableLicenseId ?? null,
+    deduplicated: false,
+  });
 });
 
 portalRoutes.post('/api/v1/subscriptions/:id/toggle-autorenew', requireAuth, (req: AuthedRequest, res) => {

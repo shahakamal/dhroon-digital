@@ -1,6 +1,6 @@
-import React from 'react';
-import { HardDrive, Lock } from 'lucide-react';
-import type { License } from '../../types';
+import React, { useState } from 'react';
+import { Check, Copy, HardDrive, Lock } from 'lucide-react';
+import type { DeviceTrialRecord, License } from '../../types';
 
 interface OfflineSimResult {
   validationResult: string;
@@ -11,6 +11,7 @@ interface OfflineSimResult {
 
 interface LicensesOfflineTabProps {
   licenses: License[];
+  deviceTrials?: DeviceTrialRecord[];
   deviceNames: Record<string, string>;
   onDeviceNameChange: (licenseId: string, name: string) => void;
   onActivateDevice: (licenseId: string) => void;
@@ -25,6 +26,7 @@ interface LicensesOfflineTabProps {
 
 export const LicensesOfflineTab: React.FC<LicensesOfflineTabProps> = ({
   licenses,
+  deviceTrials = [],
   deviceNames,
   onDeviceNameChange,
   onActivateDevice,
@@ -36,11 +38,51 @@ export const LicensesOfflineTab: React.FC<LicensesOfflineTabProps> = ({
   simResult,
   onRunValidationSim,
 }) => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyKey = (key: string) => {
+    navigator.clipboard?.writeText(key);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(null), 1800);
+  };
+
   return (
     <div className="space-y-6">
+      {deviceTrials.length > 0 && (
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-3">
+          <div className="text-xs font-semibold text-[#0F172A]">14-Day Account Trial Status</div>
+          <div className="divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg">
+            {deviceTrials.map((tr) => (
+              <div key={tr.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-semibold text-[#0F172A]">
+                    {tr.productName} · <span className="font-mono text-[#475569]">{tr.deviceName}</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-[#64748B]">
+                    Trial ends: {tr.expiresAt.slice(0, 10)} · Machine: {tr.machineId}
+                  </div>
+                </div>
+                <span
+                  className={`font-mono font-semibold ${
+                    tr.status === 'PAID_CONVERTED' || tr.status === 'TRIAL_ACTIVE'
+                      ? 'text-[#16A34A]'
+                      : 'text-[#DC2626]'
+                  }`}
+                >
+                  {tr.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {licenses.length === 0 ? (
-        <div className="bg-white border border-[#E2E8F0] rounded-xl p-8 text-center text-xs text-[#64748B]">
-          No licenses issued yet. Confirm an order to receive your License ID.
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-8 text-center space-y-2">
+          <div className="text-sm font-semibold text-[#0F172A]">Your dhroon.digital Account is Ready</div>
+          <p className="text-xs text-[#64748B] max-w-lg mx-auto leading-relaxed">
+            Sign into DhroonPOS using this account&apos;s email/mobile &amp; password to unlock your 1-time 14-day free trial. After 14 days, purchase a plan from the catalog to receive your permanent License Key here.
+          </p>
         </div>
       ) : (
         licenses.map((lic) => {
@@ -55,8 +97,30 @@ export const LicensesOfflineTab: React.FC<LicensesOfflineTabProps> = ({
                       {lic.status}
                     </span>
                   </div>
-                  <div className="font-mono text-lg font-semibold text-[#0F172A] mt-0.5">
-                    {lic.readableLicenseId}
+                  <div className="flex flex-wrap items-center gap-2.5 mt-1">
+                    <span className="font-mono text-lg font-semibold text-[#0F172A]">
+                      {lic.readableLicenseId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyKey(lic.readableLicenseId)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#1E40AF] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                    >
+                      {copiedId === lic.readableLicenseId ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span className="text-[#16A34A]">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy Key</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-[#64748B] mt-1">
+                    Paste this License Key into your {lic.productName} app to unlock and bind your PC automatically.
                   </div>
                 </div>
                 <div className="text-xs text-[#475569] font-mono tabular-nums md:text-right">

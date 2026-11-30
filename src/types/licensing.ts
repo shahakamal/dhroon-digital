@@ -88,6 +88,7 @@ export interface AppEnforcementPayload {
   lockApp: boolean;
   closeMainWorkspace: boolean;
   deleteLocalData: false;
+  accountRequired?: boolean;
   trialDaysRemaining?: number;
   expiresAt?: string;
   graceRemainingDays?: number;
@@ -100,7 +101,10 @@ export interface DeviceTrialRecord {
   id: string;
   productId: string;
   productName: string;
+  accountId?: string;
+  accountEmail?: string;
   machineId: string;
+  seenMachineIds?: string[];
   deviceName: string;
   appVersion: string;
   startedAt: string;
