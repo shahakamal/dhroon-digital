@@ -1,6 +1,8 @@
-# Vektor Systems / Dhroon Digital — ইন্ডিভিজুয়াল অ্যাপ কানেকশন ও পেমেন্ট (টাকা নেওয়ার) সম্পূর্ণ গাইড
+# Dhroon Digital — ইন্ডিভিজুয়াল অ্যাপ কানেকশন ও পেমেন্ট (টাকা নেওয়ার) সম্পূর্ণ গাইড
 
 এই ডকুমেন্টে আপনার **ইন্ডিভিজুয়াল অ্যাপ** (যেমন: `DhroonPOS`, `Vektor Ledger`, বা যেকোনো Desktop/Electron/C#/Python/Web অ্যাপ) কীভাবে এই ব্যাকএন্ডের সাথে কানেক্ট করবেন, কাস্টমারের কাছ থেকে কীভাবে টাকা নেবেন, টাকা পাওয়ার পর অটো/ম্যানুয়াল লাইসেন্স কীভাবে চালু হবে, এবং অ্যাপের ভেতরে অফলাইন গ্রেস ও আপডেট কীভাবে কাজ করবে — তার **ধাপে ধাপে পূর্ণাঙ্গ নির্দেশনা** দেওয়া হয়েছে।
+
+> **কোড কোথায় বসাবেন?** নিচের `licenseClient.ts` কোডটি আপনার **ডেস্কটপ অ্যাপ প্রজেক্টে** (`src/services/licenseClient.ts` বা Electron Main/Service ফাইলে) বসাবেন। এই ওয়েব প্ল্যাটফর্মের সার্ভারে আলাদা কোনো লাইসেন্স কোড যোগ করতে হবে না—শুধু `.env`-এ পেমেন্ট/SMS কী সেট করবেন।
 
 ---
 
@@ -33,44 +35,24 @@
 
 ## ২. এই ব্যাকএন্ডের মাধ্যমে টাকা নেবেন কীভাবে? (Payment Collection Guide)
 
-এই ব্যাকএন্ডে টাকা নেওয়ার জন্য **৩টি মোড** আগে থেকেই তৈরি করা আছে (`POST /api/v1/orders`)। শুরু থেকেই কোনো ঝামেলা ছাড়া টাকা নিতে পারবেন এবং চাইলে গেটওয়েও যোগ করতে পারবেন:
+এই ব্যাকএন্ডে টাকা নেওয়ার জন্য **Dhroon PayLedger অটো MFS ভেরিফিকেশন** এবং **ম্যানুয়াল ব্যাংক/মোবাইল ট্রান্সফার** — উভয়ই আগে থেকেই তৈরি ও চালু আছে (`POST /api/v1/orders`):
 
-### পদ্ধতি ক: ম্যানুয়াল ব্যাংক / বিকাশ / নগদ ট্রান্সফার (`MANUAL_BANK`) — *সবার আগে ব্যবহারের জন্য রেডি*
-বাংলাদেশ বা যেকোনো দেশের কাস্টমারের কাছ থেকে **বিকাশ মার্চেন্ট/পার্সোনাল, নগদ, রকেট বা ব্যাংক ট্রান্সফারে** সরাসরি টাকা নেওয়ার জন্য এটি এখনই লাইভ ও নিরাপদ:
-1. কাস্টমার আপনার ব্যাংক অ্যাকাউন্ট বা বিকাশ/নগদ নম্বরে টাকা পাঠাবে।
-2. ওয়েবসাইটের চেকআউট (বা অ্যাপের পেমেন্ট স্ক্রিন) থেকে `paymentMethod: "MANUAL_BANK"` এবং `bankReference: "<TrxID বা ব্যাংক রেফারেন্স>"` দিয়ে অর্ডার সাবমিট করবে।
+### পদ্ধতি ক: ম্যানুয়াল ব্যাংক / বিকাশ / নগদ ট্রান্সফার (`MANUAL_BANK`)
+1. কাস্টমার আপনার কনফিগার করা ব্যাংক অ্যাকাউন্ট বা বিকাশ/নগদ নম্বরে টাকা পাঠাবে।
+2. চেকআউট (বা অ্যাপের পেমেন্ট স্ক্রিন) থেকে `paymentMethod: "MANUAL_BANK"` এবং `bankReference: "<TrxID বা ব্যাংক রেফারেন্স>"` দিয়ে অর্ডার সাবমিট করবে।
 3. সার্ভার অর্ডারটিকে `PENDING_VERIFICATION` হিসেবে সেভ করবে (এখনো লাইসেন্স অ্যাক্টিভ হয়নি)।
-4. আপনি **Super Admin → Orders & Billing** ট্যাবে ঢুকে আপনার ব্যাংক/বিকাশে টাকা এসেছে কিনা চেক করে **"Approve"** বাটনে ক্লিক করবেন।
-5. সাথে সাথেই কাস্টমারের সাবস্ক্রিপশন ও `VK-XXX-2026-...` লাইসেন্স স্বয়ংক্রিয়ভাবে `ACTIVE` হয়ে যাবে!
+4. আপনি **Super Admin → Orders & Billing** ট্যাবে টাকা এসেছে কিনা দেখে **"Approve"** করলে সাথে সাথেই `VK-...` লাইসেন্স `ACTIVE` হয়ে যাবে।
 
-### পদ্ধতি খ: অনলাইন পেমেন্ট গেটওয়ে (`GATEWAY` / `DIRECT_MERCHANT`) — *অটোমেটিক পেমেন্টের জন্য*
-> **গুরুত্বপূর্ণ নিরাপত্তা সতর্কতা (Production Rule):**
-> বর্তমান ডেমো/প্রিভিউ ভার্সনে `GATEWAY` বা `DIRECT_MERCHANT` দিয়ে অর্ডার সাবমিট করলে সার্ভার সরাসরি `CONFIRMED` করে দেয় যাতে আপনি ফ্লো টেস্ট করতে পারেন। **কিন্তু রিয়েল টাকা নেওয়ার আগে অবশ্যই নিচের গেটওয়ে ভেরিফিকেশন যুক্ত করতে হবে**, নাহলে যে কেউ টাকা না দিয়েই `GATEWAY` পাঠিয়ে ফ্রি লাইসেন্স নিয়ে নেবে!
+### পদ্ধতি খ: Dhroon PayLedger অটো MFS পেমেন্ট (`PAYLEDGER` / `DIRECT_MERCHANT`) — *লাইভ সার্ভার-ভেরিফাইড*
+1. কাস্টমার চেকআউটে `PAYLEDGER` বা `DIRECT_MERCHANT` ও MFS প্রোভাইডার (`BKASH`, `NAGAD`, `ROCKET`, `UPAY`) সিলেক্ট করে অর্ডার তৈরি করলে সার্ভার অর্ডারটিকে `PENDING_VERIFICATION` অবস্থায় রেখে **Dhroon PayLedger** থেকে ইনভয়েস ও রিসিভিং নম্বর নিয়ে আসে (এখনো লাইসেন্স ইস্যু হয় না)।
+2. কাস্টমার টাকা পাঠিয়ে `POST /api/v1/orders/:orderId/payledger-submit`-এ প্রেরকের মোবাইল নম্বর ও `TrxID` সাবমিট করলে বা Android SMS রিডার সিঙ্ক হয়ে `POST /api/v1/webhooks/payledger` ওয়েবহুকে (HMAC সিগনেচার যাচাইসহ) `invoice.paid` পৌঁছালে অর্ডার অটোমেটিক `CONFIRMED` হয় এবং `VK-...` লাইসেন্স ইস্যু হয়।
+3. অ্যাপ বা ফ্রন্টএন্ড `GET /api/v1/orders/:orderId/payledger-status` দিয়ে পেমেন্ট ও লাইসেন্স স্টেটাস পোল করতে পারে, এবং প্রয়োজন হলে **Super Admin → Orders & Billing** থেকে ম্যানুয়াল Approve/Reject করা যায়।
+4. **অ্যাপে টাকা নেওয়ার সবচেয়ে সহজ উপায় (Recommended UX):**
+   - ডেস্কটপ অ্যাপের ভেতরে **"Buy / Renew License"** বাটনে ক্লিক করলে ইউজারের ব্রাউজারে আপনার স্টোরফ্রন্ট (`https://dhroon.digital`) খুলে দিন। পেমেন্ট কনফার্ম হলে ইউজার অ্যাপে **"I Have Paid — Re-check Now"** বাটনে ক্লিক করলেই অ্যাক্টিভ লাইসেন্স আনলক হয়ে যাবে।
 
-#### লাইভ গেটওয়ে (SSLCommerz / bKash PGW / Stripe / Paddle) যুক্ত করার ধাপ:
-1. **অর্ডার প্রথমে `PENDING_PAYMENT` হিসেবে তৈরি করুন** (`server/routes/portalRoutes.ts`-এ `POST /api/v1/orders`):
-   - `GATEWAY` সিলেক্ট করলে `provisionEntitlementsForOrder()` সাথে সাথে কল করবেন না।
-   - অর্ডারের স্ট্যাটাস `PENDING_VERIFICATION` (বা `PENDING_PAYMENT`) রেখে সার্ভার থেকে গেটওয়ের Checkout Session URL তৈরি করে অ্যাপ/ওয়েবসাইটে রিটার্ন করুন:
-     - **বাংলাদেশের জন্য:** SSLCommerz (`https://securepay.sslcommerz.com/gwprocess/v4/api.php`) অথবা bKash Tokenized Checkout API।
-     - **ইন্টারন্যাশনালের জন্য:** Stripe Checkout Session বা Paddle।
-2. **Webhook / IPN এন্ডপয়েন্ট বানান** (যেমন `POST /api/v1/webhooks/payment`):
-   - পেমেন্ট সফল হলে গেটওয়ে সার্ভার থেকে আপনার ব্যাকএন্ডের এই URL-এ রিকোয়েস্ট পাঠাবে।
-   - ওয়েবহুকে গেটওয়ের Signature/Validation API কল করে নিশ্চিত হন আসলেই `order.totalUsd` (বা `order.displayTotal` `BDT` হিসেবে) পেমেন্ট হয়েছে কিনা।
-   - ভেরিফাই সফল হলে:
-     ```ts
-     order.status = 'CONFIRMED';
-     order.verifiedAt = new Date().toISOString();
-     order.verifiedBy = 'SSLCommerz IPN Verified';
-     provisionEntitlementsForOrder(order, 'Payment Gateway IPN');
-     saveState(state);
-     ```
-3. **অ্যাপে টাকা নেওয়ার সবচেয়ে সহজ উপায় (Recommended UX):**
-   - ডেস্কটপ অ্যাপের ভেতরে ভারী পেমেন্ট ফর্ম না বানিয়ে, অ্যাপে **"Buy / Renew License"** বাটনে ক্লিক করলে ইউজারের ব্রাউজারে আপনার স্টোরফ্রন্ট (`https://dhroon.digital`) খুলে দিন, অথবা অ্যাপ থেকেই `POST /api/v1/orders` কল করে পাওয়া Gateway URL-টি ব্রাউজারে ওপেন করুন।
-   - পেমেন্ট শেষ হলে ইউজার অ্যাপে **"Check License / Refresh"** বাটনে ক্লিক করলেই অ্যাক্টিভ লাইসেন্স পেয়ে যাবে!
-
-### পদ্ধতি গ: মাল্টি-কারেন্সি, প্রোমো কোড ও VAT/Tax
-- ব্যাকএন্ড `USD`, `BDT (৳)`, `SAR (﷼)`, `MYR (RM)`, `INR (₹)`, `EUR (€)`, `GBP (£)` সহ ১৬টি কারেন্সি সাপোর্ট করে (`src/utils/currency.ts`)।
-- অর্ডার করার সময় `displayCurrency: "BDT"` পাঠালে সার্ভার সবসময় আসল USD মূল্যের ওপর ভিত্তি করে ট্যাক্স/ডিসকাউন্ট হিসাব করে `displayTotal` ও `displayRateUsed` অর্ডারে সংরক্ষণ করে। প্রতারণা এড়াতে দাম সবসময় সার্ভারে হিসাব হয় — ক্লায়েন্ট থেকে পাঠানো কোনো দাম সার্ভার গ্রহণ করে না।
+### পদ্ধতি গ: কারেন্সি, প্রোমো কোড ও VAT/Tax
+- ব্যাকএন্ড **BDT (`৳`)** (প্রাথমিক ডিফল্ট কারেন্সি) এবং **USDT** — এই ২টি কারেন্সি সাপোর্ট করে (`src/utils/currency.ts`)।
+- অর্ডার করার সময় `displayCurrency: "BDT"` বা `"USDT"` পাঠালে সার্ভার সবসময় আসল মূল্যের ওপর ভিত্তি করে ট্যাক্স/ডিসকাউন্ট হিসাব করে `displayTotal` ও `displayRateUsed` অর্ডারে সংরক্ষণ করে। প্রতারণা এড়াতে দাম সবসময় সার্ভারে হিসাব হয় — ক্লায়েন্ট থেকে পাঠানো কোনো দাম সার্ভার গ্রহণ করে না।
 
 ---
 
@@ -104,16 +86,18 @@ Content-Type: application/json
     "email": "rahim@shop.com",
     "mobile": "+8801711000000",
     "password": "StrongPassword123",
-    "accountType": "INDIVIDUAL"
+    "accountType": "INDIVIDUAL",
+    "clientType": "DESKTOP_APP"
   }
   ```
   *(কোম্পানি অ্যাকাউন্ট হলে `"accountType": "ORGANIZATION"` এবং `"organizationName": "Rahim Traders Ltd"` পাঠাবেন।)*
 - **লগইন:** `POST /api/v1/auth/login`
-  > ⚠️ **গুরুত্বপূর্ণ:** এই এন্ডপয়েন্টে ফিল্ডের নাম `"email"` নয়, **`"identifier"`** (ইমেইল অথবা মোবাইল নম্বর)।
+  > ⚠️ **গুরুত্বপূর্ণ:** এই এন্ডপয়েন্টে ফিল্ডের নাম `"email"` নয়, **`"identifier"`** (ইমেইল অথবা মোবাইল নম্বর), আর ডেস্কটপ অ্যাপের জন্য **`"clientType": "DESKTOP_APP"`** পাঠালে ৩০ দিনের রিভোকেবল টোকেন পাবেন।
   ```json
   {
     "identifier": "rahim@shop.com",
-    "password": "StrongPassword123"
+    "password": "StrongPassword123",
+    "clientType": "DESKTOP_APP"
   }
   ```
   **Response (`200`):**
@@ -249,14 +233,35 @@ export class VektorAppClient {
     return data as T;
   }
 
-  // ১. লগইন করুন (identifier হলো email বা mobile)
+  // ১. লগইন করুন (identifier হলো email বা mobile; clientType: DESKTOP_APP দিলে 30 দিনের টোকেন দেবে)
   async login(identifier: string, password: string) {
     const res = await this.request<{ token: string; user: { id: string; fullName: string } }>(
       '/api/v1/auth/login',
-      { method: 'POST', body: { identifier, password } },
+      { method: 'POST', body: { identifier, password, clientType: 'DESKTOP_APP' } },
     );
     this.token = res.token;
     return res;
+  }
+
+  // ১.খ) সহজ এক-কল ট্রায়াল ও লাইসেন্স এনফোর্সমেন্ট চেক (/api/v1/app-client/check)
+  async checkAppAccess(machineId: string, appVersion = '1.0.0', licenseKey?: string) {
+    return this.request<{
+      unlocked: boolean;
+      status: string;
+      lockApp: boolean;
+      trialDaysRemaining?: number;
+      popup: { show: boolean; title: string; message: string; checkoutUrl: string };
+    }>('/api/v1/app-client/check', {
+      method: 'POST',
+      body: {
+        productId: PRODUCT_ID,
+        machineId,
+        deviceName: os.hostname().toUpperCase(),
+        appVersion,
+        osVersion: `${os.type()} ${os.release()}`,
+        ...(licenseKey ? { licenseKey } : {}),
+      },
+    });
   }
 
   // ২. টাকা পাঠানোর অর্ডার সাবমিট করুন (যেমন bKash/Bank রেফারেন্স দিয়ে)
@@ -398,9 +403,11 @@ public class VektorLicenseService
    - `NODE_ENV=production`
    - `SESSION_SECRET=<অন্তত ৬৪ ক্যারেক্টারের র‍্যান্ডম কী>`
    - `SUPER_ADMIN_PASSCODE=<শক্তিশালী পাসওয়ার্ড>`
-   - `SUPER_ADMIN_MFA_CODE=<গোপন MFA কোড>`
    - `PRIMARY_DOMAIN=dhroon.digital`
    - `SUPER_ADMIN_DOMAIN=superadmin.dhroon.digital`
+   - `PAYLEDGER_BASE_URL=https://payment.dhroon.xyz`
+   - `PAYLEDGER_API_KEY=pl_live_...` এবং `PAYLEDGER_WEBHOOK_SECRET=whsec_...`
+   - `SMS_GATEWAY_URL=https://smsgateway.dhroon.xyz` এবং `SMS_GATEWAY_API_KEY=sms_live_...` (রিয়েল SIM SMS OTP পাঠাতে; বিস্তারিত দেখুন `05_SIM_SMS_GATEWAY_INTEGRATION_GUIDE.txt`)
 2. **বিল্ড ও সার্ভার চালু:**
    - `npm run build` চালান (এতে অপ্টিমাইজড React বান্ডেল ও WebP ইমেজ `dist/` ফোল্ডারে তৈরি হবে)।
    - `npm start` (বা `pm2 start "npx tsx server.ts" --name vektor-platform`) দিয়ে পোর্ট `3000`-এ ব্যাকএন্ড চালান।

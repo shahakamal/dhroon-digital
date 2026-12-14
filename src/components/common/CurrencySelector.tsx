@@ -26,7 +26,11 @@ export const CurrencySelector: React.FC<CurrencySelectorProps> = ({
       {SUPPORTED_CURRENCIES.map((cur) => (
         <option key={cur.code} value={cur.code}>
           {compact
-            ? `${cur.symbol} ${cur.code}`
+            ? cur.symbol === cur.code
+              ? cur.code
+              : `${cur.symbol} ${cur.code}`
+            : cur.symbol === cur.code
+            ? `${cur.code} · ${cur.country}`
             : `${cur.symbol} ${cur.code} · ${cur.country}`}
         </option>
       ))}

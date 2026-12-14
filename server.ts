@@ -5,6 +5,7 @@ import path from 'path';
 import { adminRoutes } from './server/routes/admin';
 import { authRoutes } from './server/routes/authRoutes';
 import { organizationRoutes } from './server/routes/organizationRoutes';
+import { payledgerRoutes } from './server/routes/payledgerRoutes';
 import { portalRoutes } from './server/routes/portalRoutes';
 import { publicRoutes } from './server/routes/publicRoutes';
 
@@ -37,7 +38,14 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    }),
+  );
 
   // Scoped CORS policy for /api/v1/* (no wildcard on authenticated endpoints)
   const extraCorsOrigins = new Set(
@@ -77,7 +85,10 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-File-Name, X-Media-Role, X-Upload-Id, X-Chunk-Index, X-Total-Chunks, X-Total-Size, X-Version, X-Mobile, X-Mobile-Verification-Token',
+      );
       res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
@@ -89,10 +100,15 @@ async function startServer() {
 
   // Modular API Route Handlers
   app.use(publicRoutes);
+  app.use(payledgerRoutes);
   app.use(authRoutes);
   app.use(portalRoutes);
   app.use(organizationRoutes);
   app.use(adminRoutes);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
 
   // Global JSON & API error guard (never leak stack traces or filesystem paths)
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {

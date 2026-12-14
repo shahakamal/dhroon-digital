@@ -1,14 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api/client';
+import { AuthGate } from './components/auth/AuthGate';
 import { BrandLogo } from './components/common/BrandLogo';
+import { RouteErrorBoundary } from './components/common/RouteErrorBoundary';
 import { PublicWebsite, type CartItem } from './components/store/PublicWebsite';
 import type { CurrencyCode } from './utils/currency';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import { generateSeoMetadata, syncHeadMetaTag, type StoreSectionId } from './utils/seo';
 import { initWebVitalsMonitoring, setWebVitalsSurface } from './utils/webVitals';
 import type {
   DomainConfig,
   KnowledgeArticle,
   MaintenanceConfig,
+  PayledgerProviderCode,
+  PayledgerPublicStatus,
+  PaymentAccount,
+  PaymentMethod,
   PublicBannerConfig,
   PublicUser,
   SoftwarePackage,
@@ -17,11 +24,10 @@ import type {
   TaxConfig,
 } from './types';
 
-const AuthGate = lazy(() => import('./components/auth/AuthGate').then((m) => ({ default: m.AuthGate })));
-const CustomerPortal = lazy(() =>
+const CustomerPortal = lazyWithRetry(() =>
   import('./components/portal/CustomerPortal').then((m) => ({ default: m.CustomerPortal })),
 );
-const SuperAdminPanel = lazy(() =>
+const SuperAdminPanel = lazyWithRetry(() =>
   import('./components/admin/SuperAdminPanel').then((m) => ({ default: m.SuperAdminPanel })),
 );
 
@@ -56,7 +62,7 @@ export default function App() {
   const [route, setRoute] = useState<CustomerRoute>('STORE');
   const [storeSection, setStoreSection] = useState<StoreSectionId>(detectInitialStoreSection);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [currency, setCurrency] = useState<CurrencyCode>('USD');
+  const [currency, setCurrency] = useState<CurrencyCode>('BDT');
   // Auth token stored strictly in React memory (never localStorage/sessionStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
@@ -87,11 +93,22 @@ export default function App() {
     updatedAt: '',
   });
   const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeArticle[]>([]);
-  const [demoPersonasEnabled, setDemoPersonasEnabled] = useState<boolean>(false);
+  const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
+  const [payledgerConfig, setPayledgerConfig] = useState<PayledgerPublicStatus>({
+    enabled: false,
+    webhookConfigured: false,
+    baseUrl: 'https://payment.dhroon.xyz',
+    providers: ['BKASH', 'NAGAD', 'ROCKET', 'UPAY', 'BANK'],
+    webhookPath: '/api/v1/webhooks/payledger',
+  });
   const [cart, setCart] = useState<CartItem[]>([]);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState<PaymentMethod>('PAYLEDGER');
+  const [checkoutPayledgerProvider, setCheckoutPayledgerProvider] = useState<PayledgerProviderCode>('BKASH');
+  const [checkoutCoupon, setCheckoutCoupon] = useState<{ code: string; discountPercent: number } | null>(null);
   const [returnToCheckoutAfterLogin, setReturnToCheckoutAfterLogin] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [pendingPayledgerUrl, setPendingPayledgerUrl] = useState<string | null>(null);
   const [issuedLicenseKeys, setIssuedLicenseKeys] = useState<string[]>([]);
   const [copiedBannerKey, setCopiedBannerKey] = useState<string | null>(null);
   const [portalInitialTab, setPortalInitialTab] = useState<'SUBSCRIPTIONS' | 'LICENSES'>('SUBSCRIPTIONS');
@@ -104,21 +121,21 @@ export default function App() {
         maintenance: MaintenanceConfig;
         domainConfig: DomainConfig;
         publicBanner?: PublicBannerConfig;
+        paymentAccounts?: PaymentAccount[];
+        payledger?: PayledgerPublicStatus;
         taxConfig?: TaxConfig;
         knowledgeBase?: KnowledgeArticle[];
         requestSurface: 'SUPER_ADMIN' | 'CUSTOMER_STORE';
-        demoPersonasEnabled?: boolean;
       }>('/api/v1/public/bootstrap');
       setProducts(res.products);
       setReleases(res.releases);
       setMaintenance(res.maintenance);
       if (res.domainConfig) setDomainConfig(res.domainConfig);
       if (res.publicBanner) setPublicBanner(res.publicBanner);
+      if (Array.isArray(res.paymentAccounts)) setPaymentAccounts(res.paymentAccounts);
+      if (res.payledger) setPayledgerConfig(res.payledger);
       if (res.taxConfig) setTaxConfig(res.taxConfig);
       if (Array.isArray(res.knowledgeBase)) setKnowledgeBase(res.knowledgeBase);
-      if (typeof res.demoPersonasEnabled === 'boolean') {
-        setDemoPersonasEnabled(res.demoPersonasEnabled);
-      }
       if (res.requestSurface === 'SUPER_ADMIN') {
         setIsSuperAdminSite(true);
       }
@@ -188,7 +205,7 @@ export default function App() {
       ldScript.textContent = JSON.stringify({
         '@context': 'https://schema.org',
         '@type': 'ItemList',
-        name: 'Vektor Systems Windows Desktop Software',
+        name: 'Dhroon Digital Windows Desktop Software',
         description: seo.description,
         itemListElement: products.map((product, index) => {
           const lowestPrice = product.packages.reduce(
@@ -260,7 +277,12 @@ export default function App() {
     setAuthToken(null);
     setCurrentUser(null);
     setCheckoutOpen(false);
+    setCheckoutCoupon(null);
     setReturnToCheckoutAfterLogin(false);
+    setBannerMessage(null);
+    setPendingPayledgerUrl(null);
+    setIssuedLicenseKeys([]);
+    setPortalInitialTab('SUBSCRIPTIONS');
     setRoute('STORE');
   };
 
@@ -271,6 +293,8 @@ export default function App() {
     setCheckoutOpen(false);
     setReturnToCheckoutAfterLogin(false);
     setBannerMessage(null);
+    setPendingPayledgerUrl(null);
+    setIssuedLicenseKeys([]);
     setIsSuperAdminSite(true);
     if (!window.location.hostname.toLowerCase().startsWith('superadmin.')) {
       window.history.pushState({}, '', '/superadmin');
@@ -284,6 +308,8 @@ export default function App() {
     setCheckoutOpen(false);
     setReturnToCheckoutAfterLogin(false);
     setBannerMessage(null);
+    setPendingPayledgerUrl(null);
+    setIssuedLicenseKeys([]);
     setIsSuperAdminSite(false);
     setRoute('STORE');
     if (window.location.pathname.startsWith('/superadmin')) {
@@ -322,7 +348,7 @@ export default function App() {
               onClick={() => {}}
               className="whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <BrandLogo variant="dark" size="sm" label="Vektor Operations" />
+              <BrandLogo variant="dark" size="sm" label="Dhroon Operations" />
             </button>
 
             <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
@@ -363,24 +389,26 @@ export default function App() {
         </header>
 
         <main>
-          <Suspense fallback={<RouteFallback label="Loading Super Admin console..." />}>
-            {isAdminAuthed && authToken && currentUser ? (
-              <SuperAdminPanel
-                authToken={authToken}
-                currentUser={currentUser}
-                currency={currency}
-                onCurrencyChange={setCurrency}
-                onRefreshBootstrap={loadBootstrap}
-              />
-            ) : (
-              <AuthGate
-                isolatedAdminSite
-                superAdminDomain={domainConfig.superAdminDomain}
-                onAuthenticated={handleAuthenticated}
-                onCancel={returnToPublicSite}
-              />
-            )}
-          </Suspense>
+          <RouteErrorBoundary>
+            <Suspense fallback={<RouteFallback label="Loading Super Admin console..." />}>
+              {isAdminAuthed && authToken && currentUser ? (
+                <SuperAdminPanel
+                  authToken={authToken}
+                  currentUser={currentUser}
+                  currency={currency}
+                  onCurrencyChange={setCurrency}
+                  onRefreshBootstrap={loadBootstrap}
+                />
+              ) : (
+                <AuthGate
+                  isolatedAdminSite
+                  superAdminDomain={domainConfig.superAdminDomain}
+                  onAuthenticated={handleAuthenticated}
+                  onCancel={returnToPublicSite}
+                />
+              )}
+            </Suspense>
+          </RouteErrorBoundary>
         </main>
       </div>
     );
@@ -424,7 +452,7 @@ export default function App() {
             }}
             className="whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <BrandLogo variant="light" size="sm" label="Vektor Systems" />
+            <BrandLogo variant="light" size="sm" label="Dhroon Digital" />
           </button>
 
           {/* Zone 2: 4 concise single-line text nav links (Zero admin exposure on public site) */}
@@ -518,15 +546,40 @@ export default function App() {
               : 'bg-blue-50 border-blue-200 text-[#1E40AF]'
           }`}
         >
-          <div className="max-w-[1140px] mx-auto font-medium">{publicBanner.message}</div>
+          <div className="max-w-[1140px] mx-auto font-medium flex flex-wrap items-center justify-between gap-2">
+            <span>{publicBanner.message}</span>
+            {publicBanner.linkUrl &&
+              (/^(https:\/\/|#[a-z0-9_-]+$)/i.test(publicBanner.linkUrl)) && (
+                <a
+                  href={publicBanner.linkUrl}
+                  target={publicBanner.linkUrl.startsWith('#') ? undefined : '_blank'}
+                  rel={publicBanner.linkUrl.startsWith('#') ? undefined : 'noopener noreferrer'}
+                  className="underline font-semibold shrink-0"
+                >
+                  {publicBanner.linkLabel?.trim() || 'Learn More'}
+                </a>
+              )}
+          </div>
         </div>
       )}
 
       {bannerMessage && (
         <div className="bg-emerald-50 border-b border-emerald-200 px-6 py-3.5 text-xs text-emerald-950">
           <div className="max-w-[1140px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <div className="font-medium">{bannerMessage}</div>
+              {pendingPayledgerUrl && /^https:\/\//i.test(pendingPayledgerUrl) && (
+                <div>
+                  <a
+                    href={pendingPayledgerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#1E40AF] text-white font-medium rounded-lg hover:bg-[#1E3A8A]"
+                  >
+                    Open PayLedger Payment Page
+                  </a>
+                </div>
+              )}
               {issuedLicenseKeys.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-emerald-800">Your License Key (paste in desktop app to unlock):</span>
@@ -535,9 +588,13 @@ export default function App() {
                       key={key}
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(key);
-                        setCopiedBannerKey(key);
-                        setTimeout(() => setCopiedBannerKey(null), 2000);
+                        navigator.clipboard
+                          ?.writeText(key)
+                          .then(() => {
+                            setCopiedBannerKey(key);
+                            setTimeout(() => setCopiedBannerKey(null), 2000);
+                          })
+                          .catch(() => {});
                       }}
                       className="inline-flex items-center gap-2 px-2.5 py-1 bg-white border border-emerald-300 rounded-md font-mono font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
                     >
@@ -554,6 +611,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setBannerMessage(null);
+                setPendingPayledgerUrl(null);
                 setIssuedLicenseKeys([]);
               }}
               className="underline shrink-0 self-start sm:self-center"
@@ -565,81 +623,106 @@ export default function App() {
       )}
 
       <main>
-        {route === 'STORE' && (
-          <PublicWebsite
-            products={products}
-            releases={releases}
-            maintenance={maintenance}
-            taxConfig={taxConfig}
-            knowledgeBase={knowledgeBase}
-            user={currentUser}
-            authToken={authToken}
-            cart={cart}
-            checkoutOpen={checkoutOpen}
-            onSetCheckoutOpen={setCheckoutOpen}
-            onAddToCart={handleAddToCart}
-            onRemoveFromCart={handleRemoveFromCart}
-            onClearCart={() => setCart([])}
-            onNavigatePortal={() => {
-              setPortalInitialTab('SUBSCRIPTIONS');
-              setRoute('PORTAL');
-            }}
-            onNavigateLoginForCheckout={() => {
-              setReturnToCheckoutAfterLogin(true);
-              setRoute('LOGIN');
-            }}
-            onNavigateLogin={() => {
-              setReturnToCheckoutAfterLogin(false);
-              setRoute('LOGIN');
-            }}
-            onOrderSuccess={(msg, keys) => {
-              setBannerMessage(msg);
-              setIssuedLicenseKeys(keys ?? []);
-              if (currentUser && currentUser.role !== 'SUPER_ADMIN') {
-                setPortalInitialTab(keys && keys.length > 0 ? 'LICENSES' : 'SUBSCRIPTIONS');
+        <RouteErrorBoundary>
+          {route === 'STORE' && (
+            <PublicWebsite
+              products={products}
+              releases={releases}
+              maintenance={maintenance}
+              taxConfig={taxConfig}
+              paymentAccounts={paymentAccounts}
+              payledgerConfig={payledgerConfig}
+              knowledgeBase={knowledgeBase}
+              user={currentUser}
+              authToken={authToken}
+              cart={cart}
+              checkoutOpen={checkoutOpen}
+              onSetCheckoutOpen={setCheckoutOpen}
+              paymentMethod={checkoutPaymentMethod}
+              onPaymentMethodChange={setCheckoutPaymentMethod}
+              payledgerProvider={checkoutPayledgerProvider}
+              onPayledgerProviderChange={setCheckoutPayledgerProvider}
+              appliedCoupon={checkoutCoupon}
+              onAppliedCouponChange={setCheckoutCoupon}
+              onAddToCart={handleAddToCart}
+              onRemoveFromCart={handleRemoveFromCart}
+              onClearCart={() => {
+                setCart([]);
+                setCheckoutCoupon(null);
+              }}
+              onNavigatePortal={() => {
+                setPortalInitialTab('SUBSCRIPTIONS');
                 setRoute('PORTAL');
-              }
-            }}
-            superAdminDomain={domainConfig.superAdminDomain}
-            currency={currency}
-            onCurrencyChange={setCurrency}
-            onOpenSuperAdminSite={enterSuperAdminSite}
-            categoryFilter={categoryFilter}
-            onCategoryFilterChange={(nextCategory) => {
-              setCategoryFilter(nextCategory);
-              setStoreSection(nextCategory === 'ALL' ? null : 'catalog');
-            }}
-          />
-        )}
+              }}
+              onNavigateLoginForCheckout={() => {
+                setReturnToCheckoutAfterLogin(true);
+                setRoute('LOGIN');
+              }}
+              onNavigateLogin={() => {
+                setReturnToCheckoutAfterLogin(false);
+                setRoute('LOGIN');
+              }}
+              onOrderSuccess={(msg, keys, payledgerUrl) => {
+                setBannerMessage(msg);
+                setIssuedLicenseKeys(keys ?? []);
+                setPendingPayledgerUrl(payledgerUrl && /^https:\/\//i.test(payledgerUrl) ? payledgerUrl : null);
+                setCheckoutCoupon(null);
+                if (currentUser && currentUser.role !== 'SUPER_ADMIN') {
+                  setPortalInitialTab(keys && keys.length > 0 ? 'LICENSES' : 'SUBSCRIPTIONS');
+                  setRoute('PORTAL');
+                }
+              }}
+              superAdminDomain={domainConfig.superAdminDomain}
+              currency={currency}
+              onCurrencyChange={setCurrency}
+              onOpenSuperAdminSite={enterSuperAdminSite}
+              categoryFilter={categoryFilter}
+              onCategoryFilterChange={(nextCategory) => {
+                setCategoryFilter(nextCategory);
+                setStoreSection(nextCategory === 'ALL' ? null : 'catalog');
+              }}
+            />
+          )}
 
-        {route === 'LOGIN' && (
-          <Suspense fallback={<RouteFallback label="Loading sign in..." />}>
+          {route === 'LOGIN' && (
             <AuthGate
               isolatedAdminSite={false}
-              demoPersonasEnabled={demoPersonasEnabled}
               superAdminDomain={domainConfig.superAdminDomain}
+              pendingCheckoutCount={returnToCheckoutAfterLogin ? cart.length : 0}
               onAuthenticated={handleAuthenticated}
               onCancel={() => {
                 setReturnToCheckoutAfterLogin(false);
                 setRoute('STORE');
               }}
             />
-          </Suspense>
-        )}
+          )}
 
-        {route === 'PORTAL' && authToken && currentUser && currentUser.role !== 'SUPER_ADMIN' && (
-          <Suspense fallback={<RouteFallback label="Loading Customer Portal..." />}>
-            <CustomerPortal
-              authToken={authToken}
-              products={products}
-              currency={currency}
-              initialTab={portalInitialTab}
-              onCurrencyChange={setCurrency}
-              onRefreshBootstrap={loadBootstrap}
-              onUserUpdated={setCurrentUser}
-            />
-          </Suspense>
-        )}
+          {route === 'PORTAL' && authToken && currentUser && currentUser.role !== 'SUPER_ADMIN' && (
+            <Suspense fallback={<RouteFallback label="Loading Customer Portal..." />}>
+              <CustomerPortal
+                authToken={authToken}
+                products={products}
+                currency={currency}
+                initialTab={portalInitialTab}
+                onCurrencyChange={setCurrency}
+                onRefreshBootstrap={loadBootstrap}
+                onUserUpdated={setCurrentUser}
+                onOrderSettled={(settled) => {
+                  setPendingPayledgerUrl(null);
+                  if (settled.status === 'CONFIRMED') {
+                    setBannerMessage(
+                      `Payment confirmed for ${settled.orderNumber}! Your software license is now active.`,
+                    );
+                    setIssuedLicenseKeys(settled.licenseKey ? [settled.licenseKey] : []);
+                  } else {
+                    setBannerMessage(null);
+                    setIssuedLicenseKeys([]);
+                  }
+                }}
+              />
+            </Suspense>
+          )}
+        </RouteErrorBoundary>
       </main>
     </div>
   );

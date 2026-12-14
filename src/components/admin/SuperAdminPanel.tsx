@@ -8,6 +8,7 @@ import {
   Package,
   RefreshCw,
   ShieldCheck,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
@@ -16,10 +17,11 @@ import { InvoiceModal } from '../common/InvoiceModal';
 import { AdminOverviewSection } from './AdminOverviewSection';
 import { ApprovalsLicensesTab } from './ApprovalsLicensesTab';
 import { CatalogReleasesTab } from './CatalogReleasesTab';
+import { CustomersTab } from './CustomersTab';
 import { LicensesSection } from './LicensesSection';
 import { OrgsSupportTab } from './OrgsSupportTab';
 import { AdminTeamTab } from './AdminTeamTab';
-import { AuditMaintenanceTab } from './AuditMaintenanceTab';
+import { AuditMaintenanceTab, type BannerFormState } from './AuditMaintenanceTab';
 import { ReconciliationModal } from './ReconciliationModal';
 import {
   ADMIN_ROLE_VIEW_LIST,
@@ -37,8 +39,10 @@ import type {
   DomainConfig,
   HardwareTolerance,
   KnowledgeArticle,
+  License,
   MaintenanceConfig,
   Order,
+  PaymentAccountType,
   PublicUser,
   ReleaseStage,
   SoftwareProduct,
@@ -68,6 +72,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const isMasterOperator = assignedRole === 'MASTER_ADMIN';
   const [selectedViewRole, setSelectedViewRole] = useState<AdminRole>(assignedRole);
   const [tab, setTab] = useState<AdminTab>(() => ADMIN_ROLE_VIEWS[assignedRole].defaultTab);
+  const [preferredOrgSubTab, setPreferredOrgSubTab] = useState<'ORGS' | 'RECOVERY' | 'TICKETS' | undefined>(undefined);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -77,7 +82,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   // New Release form
   const [newRelease, setNewRelease] = useState({
-    productId: 'prod_ledger',
+    productId: '',
     version: '',
     stage: 'STAGED_ROLLOUT' as ReleaseStage,
     installPolicy: 'SCHEDULED' as UpdateInstallPolicy,
@@ -93,6 +98,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     category: '',
     tagline: '',
     latestVersion: '1.0.0',
+    youtubeUrl: '',
     trialEnabled: true,
     trialDays: 14,
     pkgName: 'Standard Annual',
@@ -136,21 +142,29 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     ratePercent: 15,
     registrationNumber: '',
   });
+  const [paymentAccountForm, setPaymentAccountForm] = useState({
+    accountType: 'BANK' as PaymentAccountType,
+    providerName: '',
+    accountTitle: '',
+    accountNumber: '',
+    branchName: '',
+    routingNumber: '',
+    instructions: '',
+  });
   const [reportMonth, setReportMonth] = useState<string>('ALL');
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [reconciliationModalOpen, setReconciliationModalOpen] = useState(false);
   const [expandedLicenseId, setExpandedLicenseId] = useState<string | null>(null);
 
   // Banner Editor, Knowledge Base, Audit Search Filters & Backup state
-  const [bannerForm, setBannerForm] = useState<{
-    enabled: boolean;
-    tone: 'INFO' | 'WARNING' | 'CRITICAL';
-    message: string;
-    maintenanceNotice: string;
-  }>({
+  const [bannerForm, setBannerForm] = useState<BannerFormState>({
     enabled: false,
     tone: 'INFO',
     message: '',
+    startsAt: '',
+    endsAt: '',
+    linkLabel: '',
+    linkUrl: '',
     maintenanceNotice: '',
   });
   const [kbForm, setKbForm] = useState({
@@ -172,9 +186,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [installerUploadStatus, setInstallerUploadStatus] = useState<Record<string, { type: 'success' | 'error'; text: string }>>({});
   const [newProductFile, setNewProductFile] = useState<File | null>(null);
+  const [youtubeUrlEdits, setYoutubeUrlEdits] = useState<Record<string, string>>({});
+  const [mediaBusyProductId, setMediaBusyProductId] = useState<string | null>(null);
 
   const hasPermission = (perm: AdminPermission): boolean => {
-    if (isMasterOperator) return true;
+    if (isMasterOperator) {
+      if (selectedViewRole === 'MASTER_ADMIN') return true;
+      return ROLE_PRESETS[selectedViewRole].includes(perm);
+    }
     if (Array.isArray(currentUser.adminPermissions)) {
       return currentUser.adminPermissions.includes(perm);
     }
@@ -183,27 +202,77 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   const loadAdmin = useCallback(async () => {
     try {
-      const res = await apiRequest<AdminOverviewResponse>('/api/v1/admin/overview', {
+      const raw = await apiRequest<AdminOverviewResponse>('/api/v1/admin/overview', {
         token: authToken,
       });
-      setData(res);
+      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.products) || !Array.isArray(raw.orders)) {
+        throw new Error('Unexpected response from Super Admin overview endpoint. Please retry.');
+      }
+      const res: AdminOverviewResponse = {
+        ...raw,
+        products: raw.products ?? [],
+        orders: raw.orders ?? [],
+        subscriptions: Array.isArray(raw.subscriptions) ? raw.subscriptions : [],
+        licenses: Array.isArray(raw.licenses) ? raw.licenses : [],
+        deviceTrials: Array.isArray(raw.deviceTrials) ? raw.deviceTrials : [],
+        organizations: Array.isArray(raw.organizations) ? raw.organizations : [],
+        releases: Array.isArray(raw.releases) ? raw.releases : [],
+        refundRequests: Array.isArray(raw.refundRequests) ? raw.refundRequests : [],
+        supportTickets: Array.isArray(raw.supportTickets) ? raw.supportTickets : [],
+        recoveryRequests: Array.isArray(raw.recoveryRequests) ? raw.recoveryRequests : [],
+        staffAdmins: Array.isArray(raw.staffAdmins) ? raw.staffAdmins : [],
+        paymentAccounts: Array.isArray(raw.paymentAccounts) ? raw.paymentAccounts : [],
+        coupons: Array.isArray(raw.coupons) ? raw.coupons : [],
+        knowledgeBase: Array.isArray(raw.knowledgeBase) ? raw.knowledgeBase : [],
+        securityAlerts: Array.isArray(raw.securityAlerts) ? raw.securityAlerts : [],
+        auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
+        dailyTrends: Array.isArray(raw.dailyTrends) ? raw.dailyTrends : [],
+        backupConfig: raw.backupConfig ?? { autoScheduleEnabled: false, intervalHours: 24 },
+        auditVerification: raw.auditVerification ?? { valid: true, checkedCount: 0 },
+        domainConfig: raw.domainConfig ?? {
+          primaryDomain: 'dhroon.digital',
+          superAdminDomain: 'superadmin.dhroon.digital',
+        },
+        maintenance: raw.maintenance ?? {
+          website: false,
+          customerDashboard: false,
+          licenseApi: false,
+          updateServer: false,
+          noticeMessage: '',
+        },
+      };
+
+      const toLocalDatetimeInput = (iso?: string): string => {
+        if (!iso) return '';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return '';
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
+
       setDomainForm(res.domainConfig);
       if (res.taxConfig) setTaxForm(res.taxConfig);
       setBannerForm({
         enabled: res.publicBanner?.enabled ?? false,
         tone: res.publicBanner?.tone ?? 'INFO',
         message: res.publicBanner?.message ?? '',
-        maintenanceNotice: res.maintenance.noticeMessage ?? '',
+        startsAt: toLocalDatetimeInput(res.publicBanner?.startsAt),
+        endsAt: toLocalDatetimeInput(res.publicBanner?.endsAt),
+        linkLabel: res.publicBanner?.linkLabel ?? '',
+        linkUrl: res.publicBanner?.linkUrl ?? '',
+        maintenanceNotice: res.maintenance?.noticeMessage ?? '',
       });
 
       const initialPkgEdits: Record<string, { priceUsd: number; deviceLimit: number; offlineGraceDays: number }> = {};
       const initialTrialEdits: Record<string, { trialEnabled: boolean; trialDays: number }> = {};
+      const initialYoutubeEdits: Record<string, string> = {};
       for (const p of res.products) {
         initialTrialEdits[p.id] = {
           trialEnabled: p.trialEnabled,
           trialDays: p.trialDays,
         };
-        for (const pk of p.packages) {
+        initialYoutubeEdits[p.id] = p.youtubeUrl ?? '';
+        for (const pk of p.packages ?? []) {
           initialPkgEdits[pk.id] = {
             priceUsd: pk.priceUsd,
             deviceLimit: pk.deviceLimit,
@@ -213,13 +282,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       }
       setPkgEdits(initialPkgEdits);
       setTrialEdits(initialTrialEdits);
-      if (res.products.length > 0) {
-        setNewRelease((prev) =>
-          res.products.some((p) => p.id === prev.productId)
-            ? prev
-            : { ...prev, productId: res.products[0].id },
-        );
-      }
+      setYoutubeUrlEdits(initialYoutubeEdits);
+      setNewRelease((prev) =>
+        res.products.length === 0
+          ? { ...prev, productId: '' }
+          : res.products.some((p) => p.id === prev.productId)
+          ? prev
+          : { ...prev, productId: res.products[0].id },
+      );
+      setData(res);
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load Super Admin console.' });
     }
@@ -238,7 +309,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       });
       setNotice({
         type: 'success',
-        text: decision === 'APPROVE' ? 'Payment verified and license issued.' : 'Bank transfer rejected.',
+        text: decision === 'APPROVE' ? 'Payment verified and license issued.' : 'Order payment rejected.',
       });
       await loadAdmin();
     } catch (err) {
@@ -339,6 +410,108 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     }
   };
 
+  const handleGenerateBulkLicenses = async (payload: {
+    productId: string;
+    packageId: string;
+    quantity: number;
+    deviceLimit: number;
+    validityDays: number;
+    hardwareChangeTolerance: HardwareTolerance;
+    targetEmail?: string;
+    note?: string;
+  }): Promise<License[]> => {
+    try {
+      const res = await apiRequest<{ licenses: License[]; assignedToEmail?: string }>(
+        '/api/v1/admin/licenses/bulk',
+        {
+          method: 'POST',
+          token: authToken,
+          body: payload,
+        },
+      );
+      setNotice({
+        type: 'success',
+        text: `Issued ${res.licenses.length} active license(s)${
+          res.assignedToEmail ? ` for ${res.assignedToEmail}` : ''
+        }.`,
+      });
+      await loadAdmin();
+      return res.licenses;
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Bulk license generation failed.' });
+      return [];
+    }
+  };
+
+  const handleUpdateCustomerStatus = async (
+    userId: string,
+    status: 'ACTIVE' | 'SUSPENDED',
+    reason?: string,
+  ) => {
+    try {
+      const res = await apiRequest<{ revokedSessions: number }>(
+        `/api/v1/admin/customers/${userId}/status`,
+        {
+          method: 'POST',
+          token: authToken,
+          body: { status, reason },
+        },
+      );
+      setNotice({
+        type: 'success',
+        text:
+          status === 'SUSPENDED'
+            ? `Customer suspended${res.revokedSessions > 0 ? ` and ${res.revokedSessions} active session(s) revoked` : ''}.`
+            : 'Customer account reactivated.',
+      });
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to update customer status.' });
+    }
+  };
+
+  const handleRevokeCustomerSessions = async (userId: string, email: string) => {
+    try {
+      const res = await apiRequest<{ revokedSessions: number }>(
+        `/api/v1/admin/customers/${userId}/revoke-sessions`,
+        {
+          method: 'POST',
+          token: authToken,
+        },
+      );
+      setNotice({
+        type: 'success',
+        text: `Signed out ${email} (${res.revokedSessions} active session(s) revoked).`,
+      });
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Session revocation failed.' });
+    }
+  };
+
+  const handleSendTestSms = async (recipient: string, message: string) => {
+    try {
+      const res = await apiRequest<{ deliveryMode: 'SMS_GATEWAY' | 'SANDBOX_PREVIEW' }>(
+        '/api/v1/admin/sms/test',
+        {
+          method: 'POST',
+          token: authToken,
+          body: { recipient, message },
+        },
+      );
+      setNotice({
+        type: 'success',
+        text:
+          res.deliveryMode === 'SMS_GATEWAY'
+            ? 'Test SMS queued via configured live SMS gateway.'
+            : 'Test SMS recorded in Sandbox Preview mode (live SMS gateway env vars not configured).',
+      });
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Test SMS failed.' });
+    }
+  };
+
   const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -402,9 +575,64 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     }
   };
 
+  const handleCreatePaymentAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/v1/admin/payment-accounts', {
+        method: 'POST',
+        token: authToken,
+        body: paymentAccountForm,
+      });
+      setPaymentAccountForm({
+        accountType: 'BANK',
+        providerName: '',
+        accountTitle: '',
+        accountNumber: '',
+        branchName: '',
+        routingNumber: '',
+        instructions: '',
+      });
+      setNotice({ type: 'success', text: 'Payment account added and now visible at dhroon.digital checkout.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to add payment account.' });
+    }
+  };
+
+  const handleTogglePaymentAccount = async (accountId: string, active: boolean) => {
+    try {
+      await apiRequest(`/api/v1/admin/payment-accounts/${accountId}`, {
+        method: 'PATCH',
+        token: authToken,
+        body: { active },
+      });
+      setNotice({ type: 'success', text: active ? 'Payment account activated.' : 'Payment account paused.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to update payment account.' });
+    }
+  };
+
+  const handleDeletePaymentAccount = async (accountId: string) => {
+    try {
+      await apiRequest(`/api/v1/admin/payment-accounts/${accountId}`, {
+        method: 'DELETE',
+        token: authToken,
+      });
+      setNotice({ type: 'success', text: 'Payment account deleted.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to delete payment account.' });
+    }
+  };
+
   const handleUploadInstaller = async (product: SoftwareProduct, file: File) => {
     const targetVersion = (installerUploadVersions[product.id] ?? product.latestVersion).trim() || product.latestVersion;
-    const CHUNK_SIZE = 4 * 1024 * 1024;
+    const CHUNK_SIZE = 8 * 1024 * 1024;
+    const MAX_INSTALLER_SIZE_BYTES = 10 * 1024 * 1024 * 1024;
     const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
 
     setUploadingProductId(product.id);
@@ -419,8 +647,8 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       if (file.size === 0) {
         throw new Error('Selected file is empty (0 bytes).');
       }
-      if (file.size > 250 * 1024 * 1024) {
-        throw new Error('File exceeds the 250 MB maximum upload limit.');
+      if (file.size > MAX_INSTALLER_SIZE_BYTES) {
+        throw new Error('File exceeds the 10 GB maximum upload limit.');
       }
 
       const initRes = await apiRequest<{ uploadId: string; safeName: string }>(
@@ -483,12 +711,19 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       const okMsg = `Uploaded ${initRes.safeName} for ${product.name} v${targetVersion}. Live on Storefront & Portal.`;
       setNotice({ type: 'success', text: okMsg });
       setInstallerUploadStatus((p) => ({ ...p, [product.id]: { type: 'success', text: okMsg } }));
+      setInstallerUploadVersions((p) => {
+        const next = { ...p };
+        delete next[product.id];
+        return next;
+      });
       onRefreshBootstrap();
       await loadAdmin();
+      return true;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Installer upload failed.';
       setNotice({ type: 'error', text: errMsg });
       setInstallerUploadStatus((p) => ({ ...p, [product.id]: { type: 'error', text: errMsg } }));
+      return false;
     } finally {
       setUploadingProductId(null);
       setUploadProgress(0);
@@ -501,7 +736,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         method: 'DELETE',
         token: authToken,
       });
-      setNotice({ type: 'success', text: 'Uploaded installer file removed.' });
+      setNotice({ type: 'success', text: 'Uploaded installer file deleted from disk.' });
       setInstallerUploadStatus((p) => {
         const next = { ...p };
         delete next[productId];
@@ -510,7 +745,26 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       onRefreshBootstrap();
       await loadAdmin();
     } catch (err) {
-      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not remove installer.' });
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not delete installer file.' });
+    }
+  };
+
+  const handleDeleteProduct = async (productId: string) => {
+    try {
+      await apiRequest(`/api/v1/admin/products/${productId}`, {
+        method: 'DELETE',
+        token: authToken,
+      });
+      setNotice({ type: 'success', text: 'Software app and its installer files deleted.' });
+      setInstallerUploadStatus((p) => {
+        const next = { ...p };
+        delete next[productId];
+        return next;
+      });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not delete software app.' });
     }
   };
 
@@ -525,6 +779,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           category: newProductForm.category,
           tagline: newProductForm.tagline,
           latestVersion: newProductForm.latestVersion,
+          youtubeUrl: newProductForm.youtubeUrl.trim() || undefined,
           trialEnabled: newProductForm.trialEnabled,
           trialDays: newProductForm.trialDays,
           initialPackage: {
@@ -544,6 +799,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         category: '',
         tagline: '',
         latestVersion: '1.0.0',
+        youtubeUrl: '',
         trialEnabled: true,
         trialDays: 14,
         pkgName: 'Standard Annual',
@@ -553,7 +809,11 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         offlineGraceDays: 14,
       });
       if (fileToUpload) {
-        await handleUploadInstaller(created.product, fileToUpload);
+        const uploaded = await handleUploadInstaller(created.product, fileToUpload);
+        if (!uploaded) {
+          onRefreshBootstrap();
+          await loadAdmin();
+        }
       } else {
         setNotice({ type: 'success', text: 'New software product added to the public storefront.' });
         onRefreshBootstrap();
@@ -561,6 +821,111 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       }
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not create software product.' });
+    }
+  };
+
+  const handleSaveYoutubeUrl = async (productId: string, urlOverride?: string) => {
+    const rawUrl = urlOverride !== undefined ? urlOverride : (youtubeUrlEdits[productId] ?? '');
+    setMediaBusyProductId(productId);
+    try {
+      await apiRequest(`/api/v1/admin/products/${productId}`, {
+        method: 'PATCH',
+        token: authToken,
+        body: { youtubeUrl: rawUrl.trim() },
+      });
+      setNotice({
+        type: 'success',
+        text: rawUrl.trim() ? 'YouTube demo video saved.' : 'YouTube demo video removed.',
+      });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to save YouTube URL.' });
+    } finally {
+      setMediaBusyProductId(null);
+    }
+  };
+
+  const handleUploadProductMedia = async (
+    productId: string,
+    files: FileList,
+    role: 'cover' | 'gallery',
+  ) => {
+    setMediaBusyProductId(productId);
+    try {
+      const fileArray = Array.from(files);
+      for (const file of fileArray) {
+        if (file.size === 0) {
+          throw new Error(`"${file.name}" is empty.`);
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          throw new Error(`"${file.name}" exceeds the 10 MB image limit.`);
+        }
+        const buf = await file.arrayBuffer();
+        const res = await fetch(`/api/v1/admin/products/${productId}/media`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name),
+            'X-Media-Role': role,
+          },
+          body: buf,
+        });
+        if (!res.ok) {
+          const parsed = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(parsed.error || `Failed to upload "${file.name}".`);
+        }
+      }
+      setNotice({
+        type: 'success',
+        text:
+          role === 'cover'
+            ? 'Main cover image updated.'
+            : `Uploaded ${fileArray.length} product photo${fileArray.length > 1 ? 's' : ''}.`,
+      });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Image upload failed.' });
+    } finally {
+      setMediaBusyProductId(null);
+    }
+  };
+
+  const handleSetCoverImage = async (productId: string, imageUrl: string) => {
+    setMediaBusyProductId(productId);
+    try {
+      await apiRequest(`/api/v1/admin/products/${productId}`, {
+        method: 'PATCH',
+        token: authToken,
+        body: { imageUrl },
+      });
+      setNotice({ type: 'success', text: 'Main cover photo updated.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to update cover photo.' });
+    } finally {
+      setMediaBusyProductId(null);
+    }
+  };
+
+  const handleDeleteProductMedia = async (productId: string, imageUrl: string) => {
+    setMediaBusyProductId(productId);
+    try {
+      await apiRequest(`/api/v1/admin/products/${productId}/media`, {
+        method: 'DELETE',
+        token: authToken,
+        body: { imageUrl },
+      });
+      setNotice({ type: 'success', text: 'Photo deleted from product gallery.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not delete photo.' });
+    } finally {
+      setMediaBusyProductId(null);
     }
   };
 
@@ -622,6 +987,20 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     }
   };
 
+  const handleDeletePackage = async (packageId: string) => {
+    try {
+      await apiRequest(`/api/v1/admin/packages/${packageId}`, {
+        method: 'DELETE',
+        token: authToken,
+      });
+      setNotice({ type: 'success', text: 'Pricing package deleted.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not delete package.' });
+    }
+  };
+
   const handlePublishRelease = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -673,10 +1052,21 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   const handleRollbackRelease = async (releaseId: string) => {
     try {
-      const res = await apiRequest<{ restoredVersion: string }>(`/api/v1/admin/releases/${releaseId}/rollback`, {
-        method: 'POST',
-        token: authToken,
-      });
+      const res = await apiRequest<{ restoredVersion: string; product?: SoftwareProduct }>(
+        `/api/v1/admin/releases/${releaseId}/rollback`,
+        {
+          method: 'POST',
+          token: authToken,
+        },
+      );
+      if (res.product?.id) {
+        const rolledProductId = res.product.id;
+        setInstallerUploadVersions((p) => {
+          const next = { ...p };
+          delete next[rolledProductId];
+          return next;
+        });
+      }
       setNotice({
         type: 'success',
         text: `One-click rollback complete. Restored stable version v${res.restoredVersion}.`,
@@ -685,6 +1075,20 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       await loadAdmin();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Rollback failed.' });
+    }
+  };
+
+  const handleDeleteRelease = async (releaseId: string) => {
+    try {
+      await apiRequest(`/api/v1/admin/releases/${releaseId}`, {
+        method: 'DELETE',
+        token: authToken,
+      });
+      setNotice({ type: 'success', text: 'Release record deleted.' });
+      onRefreshBootstrap();
+      await loadAdmin();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not delete release.' });
     }
   };
 
@@ -698,6 +1102,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           enabled: bannerForm.enabled,
           tone: bannerForm.tone,
           message: bannerForm.message,
+          startsAt: bannerForm.startsAt ? new Date(bannerForm.startsAt).toISOString() : '',
+          endsAt: bannerForm.endsAt ? new Date(bannerForm.endsAt).toISOString() : '',
+          linkLabel: bannerForm.linkLabel,
+          linkUrl: bannerForm.linkUrl,
         },
       });
       await apiRequest('/api/v1/admin/maintenance', {
@@ -814,7 +1222,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `vektor-backup-${res.exportedAt.slice(0, 10)}.json`;
+      link.download = `dhroon-backup-${res.exportedAt.slice(0, 10)}.json`;
       link.click();
       URL.revokeObjectURL(url);
       setNotice({
@@ -942,7 +1350,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   const handleUpdateStaffAdmin = async (
     staffId: string,
-    patch: { status?: 'ACTIVE' | 'SUSPENDED'; adminRole?: AdminRole },
+    patch: { status?: 'ACTIVE' | 'SUSPENDED'; adminRole?: AdminRole; permissions?: AdminPermission[] },
   ) => {
     try {
       await apiRequest(`/api/v1/admin/staff/${staffId}`, {
@@ -950,7 +1358,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         token: authToken,
         body: patch,
       });
-      setNotice({ type: 'success', text: 'Staff admin role or status updated.' });
+      setNotice({ type: 'success', text: 'Staff admin account updated.' });
       await loadAdmin();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not update staff admin.' });
@@ -977,6 +1385,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         token: authToken,
         body: patch,
       });
+      setNotice({ type: 'success', text: 'Maintenance mode setting updated.' });
       onRefreshBootstrap();
       await loadAdmin();
     } catch (err) {
@@ -1023,42 +1432,69 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     );
   }
 
-  const pendingOrdersCount = data.orders.filter((o) => o.status === 'PENDING_VERIFICATION').length;
-  const pendingRefundsCount = data.refundRequests.filter((r) => r.status === 'PENDING').length;
-  const pendingOrgCount = data.organizations.filter((o) => o.verificationStatus === 'PENDING_REVIEW').length;
-  const openTicketsCount = data.supportTickets.filter((t) => t.status !== 'RESOLVED').length;
+  const ordersList = Array.isArray(data.orders) ? data.orders : [];
+  const refundRequestsList = Array.isArray(data.refundRequests) ? data.refundRequests : [];
+  const organizationsList = Array.isArray(data.organizations) ? data.organizations : [];
+  const supportTicketsList = Array.isArray(data.supportTickets) ? data.supportTickets : [];
+  const releasesList = Array.isArray(data.releases) ? data.releases : [];
+  const licensesList = Array.isArray(data.licenses) ? data.licenses : [];
+  const productsList = Array.isArray(data.products) ? data.products : [];
+  const staffAdminsList = Array.isArray(data.staffAdmins) ? data.staffAdmins : [];
+  const couponsList = Array.isArray(data.coupons) ? data.coupons : [];
+  const recoveryRequestsList = Array.isArray(data.recoveryRequests) ? data.recoveryRequests : [];
+  const auditLogsList = Array.isArray(data.auditLogs) ? data.auditLogs : [];
+
+  const pendingOrdersCount = ordersList.filter((o) => o.status === 'PENDING_VERIFICATION').length;
+  const pendingRefundsCount = refundRequestsList.filter((r) => r.status === 'PENDING').length;
+  const pendingOrgCount = organizationsList.filter((o) => o.verificationStatus === 'PENDING_REVIEW').length;
+  const pendingRecoveryCount = recoveryRequestsList.filter((r) => r.status === 'PENDING_REVIEW').length;
+  const openTicketsCount = supportTicketsList.filter((t) => t.status !== 'RESOLVED').length;
   const unackedAlertsCount = (data.securityAlerts ?? []).filter((a) => !a.acknowledged).length;
-  const crashAlertReleasesCount = data.releases.filter(
+  const crashAlertReleasesCount = releasesList.filter(
     (r) => r.stage !== 'ROLLED_BACK' && (r.errorRatePercent >= 1.5 || r.crashCount >= 10),
   ).length;
-  const confirmedRevenue = data.orders
-    .filter((o) => o.status === 'CONFIRMED')
+  const approvedRefunds = refundRequestsList.filter((r) => r.status === 'APPROVED');
+  const settledAllOrdersTotal = ordersList
+    .filter((o) => o.status === 'CONFIRMED' || o.status === 'REFUNDED')
     .reduce((sum, o) => sum + o.totalUsd, 0);
+  const allApprovedRefundsTotal = approvedRefunds.reduce((sum, r) => sum + r.amountUsd, 0);
+  const unrecordedAllRefundsTotal = ordersList
+    .filter((o) => o.status === 'REFUNDED' && !approvedRefunds.some((r) => r.orderId === o.id))
+    .reduce((sum, o) => sum + o.totalUsd, 0);
+  const confirmedRevenue = Math.max(0, settledAllOrdersTotal - allApprovedRefundsTotal - unrecordedAllRefundsTotal);
 
   // Monthly Revenue & Payment Reconciliation Metrics
   const availableMonths = Array.from(
-    new Set(data.orders.map((o) => o.createdAt.slice(0, 7))),
+    new Set(ordersList.map((o) => (o.createdAt ?? '').slice(0, 7)).filter(Boolean)),
   ).sort((a, b) => b.localeCompare(a));
 
   const filteredReportOrders =
     reportMonth === 'ALL'
-      ? data.orders
-      : data.orders.filter((o) => o.createdAt.startsWith(reportMonth));
+      ? ordersList
+      : ordersList.filter((o) => (o.createdAt ?? '').startsWith(reportMonth));
 
-  const confirmedReportOrders = filteredReportOrders.filter((o) => o.status === 'CONFIRMED');
-  const reportGrossSubtotal = confirmedReportOrders.reduce(
-    (sum, o) => sum + (o.subtotalUsd ?? o.items.reduce((s, it) => s + it.commercialSnapshot.priceUsd, 0)),
+  const settledReportOrders = filteredReportOrders.filter(
+    (o) => o.status === 'CONFIRMED' || o.status === 'REFUNDED',
+  );
+  const settledReportOrderIds = new Set(settledReportOrders.map((o) => o.id));
+  const reportGrossSubtotal = settledReportOrders.reduce(
+    (sum, o) => sum + (o.subtotalUsd ?? (o.items ?? []).reduce((s, it) => s + it.commercialSnapshot.priceUsd, 0)),
     0,
   );
-  const reportDiscounts = confirmedReportOrders.reduce((sum, o) => sum + (o.discountUsd ?? 0), 0);
-  const reportTaxCollected = confirmedReportOrders.reduce((sum, o) => sum + (o.taxUsd ?? 0), 0);
-  const reportConfirmedTotal = confirmedReportOrders.reduce((sum, o) => sum + o.totalUsd, 0);
-  const reportRefundedTotal = filteredReportOrders
-    .filter((o) => o.status === 'REFUNDED')
+  const reportDiscounts = settledReportOrders.reduce((sum, o) => sum + (o.discountUsd ?? 0), 0);
+  const reportTaxCollected = settledReportOrders.reduce((sum, o) => sum + (o.taxUsd ?? 0), 0);
+  const reportSettledTotal = settledReportOrders.reduce((sum, o) => sum + o.totalUsd, 0);
+  const recordedReportRefunds = approvedRefunds
+    .filter((r) => settledReportOrderIds.has(r.orderId))
+    .reduce((sum, r) => sum + r.amountUsd, 0);
+  const legacyUnrecordedReportRefunds = settledReportOrders
+    .filter((o) => o.status === 'REFUNDED' && !approvedRefunds.some((r) => r.orderId === o.id))
     .reduce((sum, o) => sum + o.totalUsd, 0);
-  const reportNetRevenue = Math.max(0, reportConfirmedTotal - reportRefundedTotal);
+  const reportRefundedTotal = recordedReportRefunds + legacyUnrecordedReportRefunds;
+  const reportNetRevenue = Math.max(0, reportSettledTotal - reportRefundedTotal);
 
-  const methodBreakdown = (['GATEWAY', 'DIRECT_MERCHANT', 'MANUAL_BANK'] as const).map((method) => {
+  const confirmedReportOrders = filteredReportOrders.filter((o) => o.status === 'CONFIRMED');
+  const methodBreakdown = (['PAYLEDGER', 'MANUAL_BANK', 'GATEWAY', 'DIRECT_MERCHANT'] as const).map((method) => {
     const matching = confirmedReportOrders.filter((o) => o.paymentMethod === method);
     return {
       method,
@@ -1111,12 +1547,12 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `vektor-reconciliation-${reportMonth}.csv`;
+    link.download = `dhroon-reconciliation-${reportMonth}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
-  const activeLicensesCount = data.licenses.filter((l) => l.status === 'ACTIVE').length;
+  const activeLicensesCount = licensesList.filter((l) => l.status === 'ACTIVE').length;
   const activePermissionCount = isMasterOperator
     ? PERMISSION_LABELS.length
     : (currentUser.adminPermissions?.length ?? 0);
@@ -1183,7 +1619,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       label: 'Orgs & Support',
       subtitle: 'Verify organizations, approve CEO transfers, review recovery forms, and resolve tickets.',
       icon: Building2,
-      badgeCount: pendingOrgCount + openTicketsCount,
+      badgeCount: pendingOrgCount + pendingRecoveryCount + openTicketsCount,
+      writePerms: ['orgs:verify', 'support:manage'],
+    },
+    {
+      id: 'CUSTOMERS',
+      label: 'Customers',
+      subtitle: 'Inspect registered customers, revoke active sessions, or suspend abusive accounts.',
+      icon: UserCheck,
+      badgeCount: (data.customers ?? []).filter((c) => c.status === 'SUSPENDED').length || undefined,
       writePerms: ['orgs:verify', 'support:manage'],
     },
     {
@@ -1237,7 +1681,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             </div>
             <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 tabular-nums">
               <span>{isMasterOperator ? 'Full RBAC access' : `${activePermissionCount}/${PERMISSION_LABELS.length} scopes`}</span>
-              <span>{data.staffAdmins.length} staff</span>
+              <span>{staffAdminsList.length} staff</span>
             </div>
           </div>
 
@@ -1300,19 +1744,19 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               <span>Audit Chain</span>
               <span
                 className={`font-mono font-semibold ${
-                  data.auditVerification.valid ? 'text-emerald-700' : 'text-red-700'
+                  data.auditVerification?.valid ? 'text-emerald-700' : 'text-red-700'
                 }`}
               >
-                {data.auditVerification.valid ? 'VERIFIED' : 'ALERT'}
+                {data.auditVerification?.valid ? 'VERIFIED' : 'ALERT'}
               </span>
             </div>
             <div className="flex items-center justify-between tabular-nums">
               <span>Logged Events</span>
-              <span className="font-mono text-slate-900">{data.auditVerification.checkedCount}</span>
+              <span className="font-mono text-slate-900">{data.auditVerification?.checkedCount ?? 0}</span>
             </div>
             <div className="flex items-center justify-between tabular-nums">
               <span>Catalog Products</span>
-              <span className="font-mono text-slate-900">{data.products.length}</span>
+              <span className="font-mono text-slate-900">{productsList.length}</span>
             </div>
           </div>
         </aside>
@@ -1416,29 +1860,33 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               pendingOrdersCount={pendingOrdersCount}
               pendingRefundsCount={pendingRefundsCount}
               pendingOrgCount={pendingOrgCount}
+              pendingRecoveryCount={pendingRecoveryCount}
               openTicketsCount={openTicketsCount}
               crashAlertReleasesCount={crashAlertReleasesCount}
               unackedAlertsCount={unackedAlertsCount}
               activeLicensesCount={activeLicensesCount}
-              totalLicensesCount={data.licenses.length}
-              productsCount={data.products.length}
-              releasesCount={data.releases.length}
-              auditVerification={data.auditVerification}
+              totalLicensesCount={licensesList.length}
+              productsCount={productsList.length}
+              releasesCount={releasesList.length}
+              auditVerification={data.auditVerification ?? { valid: true, checkedCount: 0 }}
               dailyTrends={data.dailyTrends ?? []}
-              customersCount={data.customersCount}
+              customersCount={data.customersCount ?? 0}
               trendDays={trendDays}
               trendMetricMode={trendMetricMode}
               onTrendDaysChange={setTrendDays}
               onTrendMetricModeChange={setTrendMetricMode}
-              onNavigateTab={setTab}
+              onNavigateTab={(nextTab, orgSubTab) => {
+                if (orgSubTab) setPreferredOrgSubTab(orgSubTab);
+                setTab(nextTab);
+              }}
             />
           )}
 
           {currentTab === 'COMMERCE' && (
             <ApprovalsLicensesTab
-              orders={data.orders}
-              refundRequests={data.refundRequests}
-              coupons={data.coupons}
+              orders={ordersList}
+              refundRequests={refundRequestsList}
+              coupons={couponsList}
               currency={currency}
               hasPermission={hasPermission}
               onSelectInvoice={setInvoiceOrder}
@@ -1463,14 +1911,24 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               taxForm={taxForm}
               onTaxFormChange={setTaxForm}
               onSaveTaxConfig={handleSaveTaxConfig}
+              paymentAccounts={data.paymentAccounts ?? []}
+              payledgerStatus={data.payledgerStatus}
+              primaryDomain={data.domainConfig?.primaryDomain ?? 'dhroon.digital'}
+              paymentAccountForm={paymentAccountForm}
+              onPaymentAccountFormChange={setPaymentAccountForm}
+              onCreatePaymentAccount={handleCreatePaymentAccount}
+              onTogglePaymentAccount={handleTogglePaymentAccount}
+              onDeletePaymentAccount={handleDeletePaymentAccount}
               preferredSubTab={effectiveViewRole === 'RELEASE_MANAGER' ? 'PROMOS_TAX' : 'APPROVALS'}
             />
           )}
 
           {currentTab === 'LICENSES' && (
             <LicensesSection
-              licenses={data.licenses}
+              licenses={licensesList}
               deviceTrials={data.deviceTrials ?? []}
+              products={productsList}
+              primaryDomain={data.domainConfig?.primaryDomain ?? 'dhroon.digital'}
               hasPermission={hasPermission}
               expandedLicenseId={expandedLicenseId}
               onToggleExpandedLicense={setExpandedLicenseId}
@@ -1479,13 +1937,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               onChangeTolerance={handleChangeTolerance}
               onDeactivateDevice={handleDeactivateDevice}
               onAppTrialControl={handleAppTrialControl}
+              onGenerateBulkLicenses={handleGenerateBulkLicenses}
             />
           )}
 
         {currentTab === 'CATALOG_RELEASES' && (
           <CatalogReleasesTab
-            products={data.products}
-            releases={data.releases}
+            products={productsList}
+            releases={releasesList}
             knowledgeBase={data.knowledgeBase ?? []}
             hasPermission={hasPermission}
             showNewProductForm={showNewProductForm}
@@ -1517,12 +1976,24 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             installerUploadStatus={installerUploadStatus}
             onUploadInstaller={handleUploadInstaller}
             onRemoveInstaller={handleRemoveInstaller}
+            onDeleteProduct={handleDeleteProduct}
+            onDeletePackage={handleDeletePackage}
+            youtubeUrlEdits={youtubeUrlEdits}
+            onYoutubeUrlEditChange={(productId, url) =>
+              setYoutubeUrlEdits((p) => ({ ...p, [productId]: url }))
+            }
+            mediaBusyProductId={mediaBusyProductId}
+            onSaveYoutubeUrl={handleSaveYoutubeUrl}
+            onUploadProductMedia={handleUploadProductMedia}
+            onSetCoverImage={handleSetCoverImage}
+            onDeleteProductMedia={handleDeleteProductMedia}
             newRelease={newRelease}
             onNewReleaseChange={setNewRelease}
             onPublishRelease={handlePublishRelease}
             onUpdateRelease={handleUpdateRelease}
             onSimulateCrashSpike={handleSimulateCrashSpike}
             onRollbackRelease={handleRollbackRelease}
+            onDeleteRelease={handleDeleteRelease}
             kbForm={kbForm}
             onKbFormChange={setKbForm}
             onCreateKbArticle={handleCreateKbArticle}
@@ -1533,11 +2004,13 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
         {currentTab === 'ORGANIZATIONS' && (
           <OrgsSupportTab
-            organizations={data.organizations}
-            recoveryRequests={data.recoveryRequests}
-            supportTickets={data.supportTickets}
+            authToken={authToken}
+            organizations={organizationsList}
+            recoveryRequests={recoveryRequestsList}
+            supportTickets={supportTicketsList}
             ticketReplies={ticketReplies}
             hasPermission={hasPermission}
+            preferredSubTab={preferredOrgSubTab}
             onOrgVerification={handleOrgVerification}
             onSuccessionDecision={handleSuccessionDecision}
             onClosureDecision={handleClosureDecision}
@@ -1549,9 +2022,18 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           />
         )}
 
+        {currentTab === 'CUSTOMERS' && (
+          <CustomersTab
+            customers={data.customers ?? []}
+            hasPermission={hasPermission}
+            onUpdateCustomerStatus={handleUpdateCustomerStatus}
+            onRevokeCustomerSessions={handleRevokeCustomerSessions}
+          />
+        )}
+
         {currentTab === 'ADMIN_TEAM' && (
           <AdminTeamTab
-            staffAdmins={data.staffAdmins}
+            staffAdmins={staffAdminsList}
             currentUser={currentUser}
             hasPermission={hasPermission}
             newStaffForm={newStaffForm}
@@ -1564,12 +2046,21 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
         {currentTab === 'AUDIT_MAINTENANCE' && (
           <AuditMaintenanceTab
+            authToken={authToken}
             hasPermission={hasPermission}
             simplifiedAuditOnly={effectiveViewRole === 'FINANCE_AUDITOR'}
             bannerForm={bannerForm}
             onBannerFormChange={setBannerForm}
             onSaveBannerAndNotice={handleSaveBannerAndNotice}
-            maintenance={data.maintenance}
+            maintenance={
+              data.maintenance ?? {
+                website: false,
+                customerDashboard: false,
+                licenseApi: false,
+                updateServer: false,
+                noticeMessage: '',
+              }
+            }
             onToggleMaintenance={handleToggleMaintenance}
             backupConfig={data.backupConfig}
             backupBusy={backupBusy}
@@ -1578,11 +2069,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             securityAlerts={data.securityAlerts ?? []}
             unackedAlertsCount={unackedAlertsCount}
             onAcknowledgeAlert={handleAcknowledgeAlert}
+            smsDeliveryLogs={data.smsDeliveryLogs ?? []}
+            smsGatewayConfigured={Boolean(data.smsGatewayConfigured)}
+            onSendTestSms={handleSendTestSms}
             domainForm={domainForm}
             onDomainFormChange={setDomainForm}
             onSaveDomains={handleSaveDomains}
-            auditLogs={data.auditLogs}
-            auditVerification={data.auditVerification}
+            auditLogs={auditLogsList}
+            auditVerification={data.auditVerification ?? { valid: true, checkedCount: 0 }}
             onVerifyAuditChain={handleVerifyAuditChain}
             auditSearch={auditSearch}
             onAuditSearchChange={setAuditSearch}

@@ -160,6 +160,21 @@ organizationRoutes.post('/api/v1/organizations/:id/members/invite', requireAuth,
     res.status(403).json({ error: 'Delegated Admin cannot assign sensitive roles; CEO approval required.' });
     return;
   }
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    res.status(400).json({ error: 'Please enter a valid member email address.' });
+    return;
+  }
+  const existingMember = org.members.find((m) => m.email.toLowerCase() === normalizedEmail);
+  if (existingMember) {
+    res.status(409).json({
+      error:
+        existingMember.status === 'REMOVED'
+          ? 'This email belongs to a removed member. Use Reinvite on their row to restore access.'
+          : 'A staff member with this email already exists in the organization.',
+    });
+    return;
+  }
   const validBranch =
     typeof branchId === 'string' && org.branches.some((b) => b.id === branchId)
       ? branchId
@@ -168,7 +183,7 @@ organizationRoutes.post('/api/v1/organizations/:id/members/invite', requireAuth,
   const member = {
     id: generateId('mem'),
     fullName: fullName.trim(),
-    email: email.trim().toLowerCase(),
+    email: normalizedEmail,
     mobile: mobile.trim(),
     roleId: role.id,
     roleName: role.name,

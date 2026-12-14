@@ -1,0 +1,245 @@
+================================================================================
+DHROON DIGITAL — NEW APP LICENSE INTEGRATION PROMPT & DEVELOPER GUIDE
+================================================================================
+
+নতুন কোনো সফটওয়্যার তৈরি করার সময় আপনার ডেভেলপার (অথবা যেকোনো AI Coding Tool যেমন
+Cursor, Windsurf, Claude, ChatGPT, Gemini)-কে এই ফাইলের "PART 1" কপি করে দিয়ে দেবেন।
+পাশাপাশি কীভাবে নতুন সফটওয়্যার যুক্ত করবেন, তা নিচে ধাপে ধাপে দেওয়া হলো।
+
+
+================================================================================
+সফটওয়্যার মালিকের জন্য ধাপ (Admin Setup — মাত্র ২ মিনিট)
+================================================================================
+১) আপনার Super Admin প্যানেলে যান: ওয়েবসাইটের ফুটারে `superadmin.dhroon.digital`
+   লিংক অথবা ব্রাউজারে আপনার ডোমেইনের শেষে `/superadmin` লিখে লগইন করুন।
+২) "Software & Releases" ট্যাবে ক্লিক করুন -> "New Software Product" চাপুন।
+৩) নতুন সফটওয়্যারের নাম, ক্যাটাগরি, ভার্সন, ট্রায়াল দিন (যেমন 14 দিন) ও প্যাকেজ দাম দিয়ে সেভ করুন।
+৪) সেভ করার পর ওই সফটওয়্যার কার্ডের নামের নিচেই ক্লিক করে কপি করার মতো
+   "ID: prod_xxxx" এবং "Slug: my-app-name" বাটন পাবেন — সেখান থেকে কপি করুন।
+৫) নিচের PART 1 অংশে থাকা <PUT_PRODUCT_ID_OR_SLUG_HERE> জায়গায় আপনার সফটওয়্যারের
+   ID বা Slug বসিয়ে ডেভেলপারকে দিন।
+৬) ডেভেলপার অ্যাপ বিল্ড করে (.exe / .msi / .zip, সর্বোচ্চ 10 GB) দিলে Super Admin ->
+   Software & Releases-এর ওই কার্ড থেকে "Upload App File" দিয়ে আপলোড করলেই
+   https://dhroon.digital এ অটো ডাউনলোড ও লাইভ লাইসেন্সিং চালু হয়ে যাবে।
+
+
+================================================================================
+PART 1: COPY-PASTE PROMPT FOR DEVELOPER (এখান থেকে কপি করে ডেভেলপারকে দিন)
+================================================================================
+
+Integrate the centralized Dhroon Digital License, Trial, Lock, and Auto-Update system
+into this desktop application using the live backend at:
+
+  BASE_URL   = https://dhroon.digital
+  PRODUCT_ID = <PUT_PRODUCT_ID_OR_SLUG_HERE>
+
+MANDATORY RULES & ARCHITECTURE:
+1. Strict Fail-Closed Startup Gate (No Account = No Access):
+   - Never open the main workspace without checking license entitlement first.
+   - If internet is available, call POST {BASE_URL}/api/v1/app-client/check on startup
+     (and every 30 minutes while running) with a deterministic hardware machineId
+     (SHA-256 of CPU/Motherboard/MachineGuid), deviceName, appVersion, osVersion,
+     stored licenseKey (if entered), and Authorization: Bearer <token> (if signed in).
+   - Send "clientType": "DESKTOP_APP" during login/register so the backend issues
+     a 30-day revocable Bearer token.
+
+2. Authentication & Global Phone Support (Inside App Login / Register Screen):
+   - Allow users to Sign In with Email or Phone + Password:
+     POST {BASE_URL}/api/v1/auth/login
+     Body: { "identifier": "<email_or_+country_mobile>", "password": "...", "clientType": "DESKTOP_APP" }
+   - Allow Sign In via Mobile OTP (optional):
+     1) POST {BASE_URL}/api/v1/auth/mobile-otp/send   Body: { "mobile": "+88017...", "purpose": "SIGN_IN" }
+     2) POST {BASE_URL}/api/v1/auth/login-otp         Body: { "mobile": "+88017...", "code": "123456", "clientType": "DESKTOP_APP" }
+   - Allow Registering a New Account:
+     POST {BASE_URL}/api/v1/auth/register
+     Body: { "fullName": "...", "email": "...", "mobile": "+<countryCode><number>", "password": "...", "accountType": "INDIVIDUAL", "clientType": "DESKTOP_APP" }
+     (Note: Mobile numbers must follow global E.164 format like +14155550148, +447700900123, +8801711004821.)
+   - Also allow pasting an already purchased License Key (format: VK-...) directly.
+   - Store the Bearer token & cached entitlement securely on disk (Windows DPAPI / OS Keychain / AES-256 encrypted file).
+
+3. Exact Server Enforcement Handling (POST {BASE_URL}/api/v1/app-client/check):
+   - When response has "unlocked": true:
+     * status === "TRIAL_ACTIVE": Allow workspace access and show remaining trial days ("trialDaysRemaining").
+     * status === "ONLINE_VALIDATED": Allow full workspace access, save signed "entitlementToken",
+       "serverTime", "expiresAt", "graceLimitDays", "nextRequiredValidationDays", and
+       "allowedOfflineFeatures" in the encrypted local cache, and update "lastSeenTimestamp".
+   - When response has "unlocked": false (or "lockApp": true / "closeMainWorkspace": true):
+     * Immediately close/hide the main application workspace.
+     * NEVER delete, wipe, or corrupt any local user database/SQLite/files ("deleteLocalData": false).
+     * Keep a non-closable sticky banner visible using "persistentBanner.text" ("severity": "CRITICAL").
+     * Show a non-dismissible blocking modal ("popup.show": true, "popup.blocking": true, "popup.dismissible": false):
+       - Title: popup.title
+       - Message: popup.message
+       - Primary CTA Button (popup.ctaLabel):
+         * If "accountRequired": true -> open in-app Sign In / Create Account screen.
+         * Otherwise -> open "popup.checkoutUrl" in the user's browser AND provide a button
+           to paste a License Key ("VK-...") or click "I Have Paid — Re-check Now".
+
+4. Offline Grace Period & Anti-Clock-Tampering:
+   - If the user has no internet on launch:
+     * If NO valid encrypted cache exists yet (or cache belongs to unauthenticated state): keep workspace LOCKED and ask for internet + Sign In.
+     * If a valid ONLINE_VALIDATED cache exists:
+       - Check "lastSeenTimestamp": if current system clock is earlier than "lastSeenTimestamp" (clock rolled back), LOCK immediately and require online check.
+       - Update "lastSeenTimestamp" = current UTC time.
+       - Compute elapsed days since cached "serverTime".
+       - If cached "expiresAt" has passed OR elapsedDays > "graceLimitDays":
+         Lock protected modules ("GRACE_EXPIRED_REVALIDATION_REQUIRED") and ask user to connect online to revalidate. Allow read-only local backup/export if desired, never delete data.
+       - Otherwise allow offline operation for "allowedOfflineFeatures" and show remaining offline grace days warning banner.
+
+5. Auto-Update & SHA-256 Verification:
+   - On startup / "Check for Updates", call:
+     GET {BASE_URL}/api/v1/public/bootstrap
+   - Find our product in response.products (by id or slug === PRODUCT_ID).
+   - Check latestVersion, minimumSupportedVersion, installerSha256, and matching GA/STAGED_ROLLOUT release in response.releases.
+   - If an update is available (and not ROLLED_BACK), download from:
+     GET {BASE_URL}/api/v1/public/products/{product.id}/download
+   - Verify the downloaded file's SHA-256 hash matches "installerSha256" BEFORE running it; abort if mismatch.
+   - Always create an automatic local backup of the user's database before installing an update.
+
+======================== END OF COPY-PASTE PROMPT =============================
+
+
+================================================================================
+PART 2: FULL BACKEND API SPECIFICATION (REFERENCE FOR DEVELOPERS)
+================================================================================
+
+Base URL: https://dhroon.digital
+
+--------------------------------------------------------------------------------
+1) Check App Access, Trial & Paid License (MAIN ENDPOINT)
+--------------------------------------------------------------------------------
+Method : POST
+URL    : https://dhroon.digital/api/v1/app-client/check
+Headers:
+  Content-Type: application/json
+  Authorization: Bearer <customer_jwt_token>   (required for trial & account-linked licenses)
+
+Request Body:
+{
+  "productId": "<PRODUCT_ID_OR_SLUG_OR_NAME>",
+  "machineId": "SHA256_OR_HARDWARE_MACHINE_GUID",
+  "deviceName": "WORKSTATION-01",
+  "appVersion": "1.0.0",
+  "osVersion": "Windows 11 Pro",
+  "licenseKey": ""
+}
+
+Possible Response Statuses ("status"):
+- "ONLINE_VALIDATED"                    -> unlocked: true  (Paid active license, PC slot bound)
+- "TRIAL_ACTIVE"                        -> unlocked: true  (1-time free trial per PC & per account)
+- "OFFLINE_VALIDATED" / Offline Cache   -> Handled locally within graceLimitDays when offline
+- "PAYMENT_REQUIRED"                    -> unlocked: false, lockApp: true (Need login, trial expired, or admin locked)
+- "FULL_LOCK"                           -> unlocked: false, lockApp: true (Revoked/suspended/expired/device limit exceeded)
+
+Important Response Fields:
+{
+  "unlocked": true | false,
+  "accountRequired": true | false,
+  "sessionExpired": true | false,
+  "licenseKey": "VK-...",
+  "licenseId": "lic_...",
+  "activeDevices": 1,
+  "deviceLimit": 2,
+  "graceLimitDays": 30,
+  "nextRequiredValidationDays": 14,
+  "trialDaysRemaining": 14,
+  "expiresAt": "2026-12-31T00:00:00.000Z",
+  "serverTime": "2026-12-01T10:00:00.000Z",
+  "entitlementToken": "<HS256 signed JWT>",
+  "status": "TRIAL_ACTIVE",
+  "lockApp": false,
+  "closeMainWorkspace": false,
+  "deleteLocalData": false,
+  "allowedOfflineFeatures": ["..."],
+  "popup": {
+    "show": false,
+    "blocking": false,
+    "dismissible": true,
+    "title": "...",
+    "message": "...",
+    "ctaLabel": "...",
+    "checkoutUrl": "https://dhroon.digital/?product=...#catalog"
+  },
+  "persistentBanner": {
+    "show": false,
+    "sticky": false,
+    "closable": true,
+    "severity": "INFO | WARNING | CRITICAL",
+    "text": "..."
+  }
+}
+
+Anti-Bypass Protection Built Into Backend:
+- Account + Machine lock: A machineId can only claim ONE free trial across all accounts.
+- Account lock: A customer account can only claim ONE free trial per product even if hardware changes.
+- Admin Remote Control: Super Admin can lock/unlock or extend any device trial from
+  Super Admin -> Licenses & PCs -> App Clients & Free Trials.
+
+--------------------------------------------------------------------------------
+2) Authentication Endpoints
+--------------------------------------------------------------------------------
+A) Password Login:
+   POST https://dhroon.digital/api/v1/auth/login
+   Body:
+   {
+     "identifier": "customer@email.com",
+     "password": "Password123",
+     "clientType": "DESKTOP_APP"
+   }
+   Response 200: { "token": "<30_DAY_BEARER_JWT>", "user": { ... } }
+
+B) Register New Account (Desktop App):
+   POST https://dhroon.digital/api/v1/auth/register
+   Body:
+   {
+     "fullName": "Customer Name",
+     "email": "customer@email.com",
+     "mobile": "+8801711000000",
+     "password": "Password123",
+     "accountType": "INDIVIDUAL",
+     "clientType": "DESKTOP_APP"
+   }
+   Response 201: { "token": "<30_DAY_BEARER_JWT>", "user": { ... } }
+
+C) Mobile OTP Login (Optional):
+   Step 1: POST https://dhroon.digital/api/v1/auth/mobile-otp/send
+           Body: { "mobile": "+8801711000000", "purpose": "SIGN_IN" }
+   Step 2: POST https://dhroon.digital/api/v1/auth/login-otp
+           Body: { "mobile": "+8801711000000", "code": "123456", "clientType": "DESKTOP_APP" }
+
+D) Logout (Revoke Session Token):
+   POST https://dhroon.digital/api/v1/auth/logout
+   Header: Authorization: Bearer <token>
+
+--------------------------------------------------------------------------------
+3) Portal License Management & Device Replacement (Optional inside App)
+--------------------------------------------------------------------------------
+- Fetch user licenses & orders:
+  GET https://dhroon.digital/api/v1/portal/overview
+  Header: Authorization: Bearer <token>
+
+- Replace an old workstation if deviceLimit is reached:
+  POST https://dhroon.digital/api/v1/licenses/<LICENSE_ID>/replace-device
+  Header: Authorization: Bearer <token>
+  Body: { "oldDeviceId": "<dev_id>", "newDeviceName": "NEW-PC", "osVersion": "Windows 11" }
+
+--------------------------------------------------------------------------------
+4) Auto-Update & Installer Download
+--------------------------------------------------------------------------------
+- Fetch catalog, versions, release rollout stages & SHA-256 checksum:
+  GET https://dhroon.digital/api/v1/public/bootstrap
+
+- Download verified installer binary:
+  GET https://dhroon.digital/api/v1/public/products/<PRODUCT_ID>/download
+
+================================================================================
+PART 3: PACKAGING & RELEASE CHECKLIST BEFORE LAUNCH
+================================================================================
+[ ] Real domain set to https://dhroon.digital (no localhost in production build)
+[ ] Product created in Super Admin -> Software & Releases and matching productId set in app
+[ ] App blocks workspace if not signed in or trial/license expired (fail-closed)
+[ ] App never deletes local business database on lock or expiry
+[ ] Offline cache stores encrypted serverTime, graceLimitDays & lastSeenTimestamp
+[ ] Auto-update verifies SHA-256 checksum against installerSha256 before executing
+[ ] Installer packaged as .exe / .msi / .zip and uploaded in Super Admin panel
+================================================================================

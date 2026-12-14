@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Printer, X } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { formatMoney, type CurrencyCode } from '../../utils/currency';
@@ -29,17 +29,33 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   showTopCloseButton = false,
   onClose,
 }) => {
+  useEffect(() => {
+    if (!order) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [order, onClose]);
+
   if (!order) return null;
 
   const subVal =
     order.subtotalUsd ?? order.items.reduce((s, it) => s + it.commercialSnapshot.priceUsd, 0);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 print:static print:bg-white print:p-0"
+    >
       <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-xl w-full p-6 space-y-5 print:border-0 print:max-w-none print:p-0">
         <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
           <div>
-            <BrandLogo variant="light" size="sm" label="Vektor Systems" />
+            <BrandLogo variant="light" size="sm" label="Dhroon Digital" />
             <div className="text-xs text-[#64748B] mt-1">Commercial Software Tax Invoice</div>
             {taxRegistrationNumber && (
               <div className="text-[11px] font-mono text-[#64748B] mt-0.5">
@@ -75,6 +91,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           <div className="sm:text-right">
             <div className="text-[#64748B] mb-0.5">Payment Method</div>
             <div className="font-mono text-[#0F172A]">{order.paymentMethod}</div>
+            {order.paymentAccountLabel && (
+              <div className="text-[#475569]">{order.paymentAccountLabel}</div>
+            )}
+            {(order.payledgerInvoiceRef || order.payledgerInvoiceId) && (
+              <div className="font-mono text-[#475569]">
+                PayLedger: {order.payledgerInvoiceRef || order.payledgerInvoiceId}
+              </div>
+            )}
+            {order.payledgerTxId && (
+              <div className="font-mono text-[#475569]">TxID: {order.payledgerTxId}</div>
+            )}
             {order.bankReference && (
               <div className="font-mono text-[#475569]">Ref: {order.bankReference}</div>
             )}
@@ -129,14 +156,15 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           <div className="flex justify-between text-sm font-semibold text-[#0F172A] pt-2 border-t border-[#E2E8F0]">
             <span>{totalLabel}</span>
             <span className="font-mono tabular-nums">
-              {formatMoney(order.totalUsd, currency, { includeCode: currency !== 'USD' })}
+              {formatMoney(order.totalUsd, currency, { includeCode: currency !== 'USDT' })}
             </span>
           </div>
-          {currency !== 'USD' && (
+          {currency !== 'USDT' && (
             <div className="text-right font-mono text-[11px] text-[#64748B]">
-              Base USD settlement: ${order.totalUsd.toFixed(2)} USD
+              Base USDT settlement: {order.totalUsd.toFixed(2)} USDT
               {showCheckoutQuote &&
               order.displayCurrency &&
+              order.displayCurrency !== 'USDT' &&
               order.displayCurrency !== 'USD' &&
               order.displayTotal !== undefined
                 ? ` · Checkout quote: ${order.displayCurrencySymbol ?? ''}${order.displayTotal} ${order.displayCurrency}`

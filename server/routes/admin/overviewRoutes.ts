@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { Router } from 'express';
 import type { DailyTrendPoint } from '../../../src/types';
 import {
@@ -8,13 +9,17 @@ import {
   type AuthedRequest,
 } from '../../middleware/auth';
 import { provisionEntitlementsForOrder } from '../../services/entitlements';
+import { isSmsGatewayConfigured } from '../../services/mobileOtp';
+import { getPayledgerPublicStatus } from '../../services/payledger';
 import {
   appendAuditLog,
   getState,
   sanitizeStaffAdmin,
+  sanitizeUser,
   saveState,
   verifyAuditChain,
 } from '../../store';
+import { resolveSafeRecoveryAttachmentPath } from '../../utils/recoveryAttachments';
 
 export const adminOverviewRoutes = Router();
 
@@ -75,6 +80,22 @@ adminOverviewRoutes.get('/api/v1/admin/overview', requireAuth, requireSuperAdmin
     };
   });
 
+  const revokedSet = new Set(state.revokedSessionIds);
+  const customers = state.users.map((u) => {
+    const pub = sanitizeUser(u);
+    const ordersCount = state.orders.filter((o) => o.accountId === u.id).length;
+    const licensesCount = state.licenses.filter((l) => l.accountId === u.id).length;
+    const userSessions = state.sessionsByUser[u.id] ?? [];
+    const activeSessionsCount = userSessions.filter((s) => !revokedSet.has(s.id)).length;
+    return {
+      ...pub,
+      status: pub.status ?? 'ACTIVE',
+      ordersCount,
+      licensesCount,
+      activeSessionsCount,
+    };
+  });
+
   res.json({
     products: state.products,
     orders: state.orders,
@@ -87,17 +108,22 @@ adminOverviewRoutes.get('/api/v1/admin/overview', requireAuth, requireSuperAdmin
     supportTickets: state.supportTickets,
     recoveryRequests: state.recoveryRequests,
     staffAdmins: state.staffAdmins.map(sanitizeStaffAdmin),
+    paymentAccounts: state.paymentAccounts,
+    payledgerStatus: getPayledgerPublicStatus(),
     coupons: state.coupons,
     taxConfig: state.taxConfig,
     publicBanner: state.publicBanner,
     knowledgeBase: state.knowledgeBase,
     securityAlerts: state.securityAlerts,
+    smsDeliveryLogs: state.smsDeliveryLogs ?? [],
+    smsGatewayConfigured: isSmsGatewayConfigured(),
     backupConfig: state.backupConfig,
     auditLogs: [...state.auditLogs].reverse(),
     auditVerification,
     maintenance: state.maintenance,
     domainConfig: state.domainConfig,
     customersCount: state.users.length,
+    customers,
     dailyTrends,
   });
 });
@@ -120,9 +146,16 @@ adminOverviewRoutes.post(
     }
     const { decision } = req.body as { decision?: 'APPROVE' | 'REJECT' };
     if (decision === 'APPROVE') {
+      const isPayledger = order.paymentMethod === 'PAYLEDGER' || order.paymentMethod === 'DIRECT_MERCHANT';
       order.status = 'CONFIRMED';
       order.verifiedAt = new Date().toISOString();
-      order.verifiedBy = `${actor.name} (Bank Transfer Verified)`;
+      order.verifiedBy = isPayledger
+        ? `${actor.name} (PayLedger Admin Verified)`
+        : `${actor.name} (Bank Transfer Verified)`;
+      if (isPayledger) {
+        order.payledgerStatus = 'PAID';
+        delete order.payledgerRejectionReason;
+      }
       provisionEntitlementsForOrder(order, actor.name);
       appendAuditLog(state, {
         actorId: actor.id,
@@ -131,12 +164,25 @@ adminOverviewRoutes.post(
         action: 'MANUAL_PAYMENT_APPROVED',
         targetType: 'ORDER',
         targetId: order.id,
-        summary: `Verified manual bank transfer ${order.orderNumber} (${order.bankReference}) and issued licenses.`,
+        summary: `Verified payment ${order.orderNumber} (${order.bankReference || order.payledgerInvoiceRef || order.paymentMethod}) and issued licenses.`,
       });
     } else if (decision === 'REJECT') {
+      const isPayledger = order.paymentMethod === 'PAYLEDGER' || order.paymentMethod === 'DIRECT_MERCHANT';
       order.status = 'FAILED';
       order.verifiedAt = new Date().toISOString();
       order.verifiedBy = `${actor.name} (Rejected)`;
+      if (isPayledger) {
+        order.payledgerStatus = 'REJECTED';
+        if (!order.payledgerRejectionReason) {
+          order.payledgerRejectionReason = 'Payment rejected by Super Admin verification.';
+        }
+      }
+      if (order.discountCode) {
+        const coupon = state.coupons.find((c) => c.code === order.discountCode);
+        if (coupon && coupon.usedCount > 0) {
+          coupon.usedCount -= 1;
+        }
+      }
       appendAuditLog(state, {
         actorId: actor.id,
         actorName: actor.name,
@@ -144,7 +190,7 @@ adminOverviewRoutes.post(
         action: 'MANUAL_PAYMENT_REJECTED',
         targetType: 'ORDER',
         targetId: order.id,
-        summary: `Rejected manual bank transfer ${order.orderNumber}.`,
+        summary: `Rejected ${isPayledger ? 'PayLedger/MFS' : 'manual bank transfer'} payment for ${order.orderNumber}.`,
       });
     } else {
       res.status(400).json({ error: 'Decision must be APPROVE or REJECT.' });
@@ -174,12 +220,30 @@ adminOverviewRoutes.post(
 
     if (decision === 'APPROVE') {
       refund.status = 'APPROVED';
-      const order = state.orders.find((o) => o.id === refund.orderId);
-      if (order) order.status = 'REFUNDED';
       const sub = state.subscriptions.find((s) => s.id === refund.subscriptionId);
       if (sub) sub.status = 'REFUNDED';
       const lic = state.licenses.find((l) => l.subscriptionId === refund.subscriptionId);
       if (lic) lic.status = 'REVOKED';
+      const order = state.orders.find((o) => o.id === refund.orderId);
+      if (order) {
+        const orderSubs = state.subscriptions.filter((s) =>
+          s.id.startsWith('sub_ord_')
+            ? s.id.startsWith(`sub_${order.id}_`)
+            : s.accountId === order.accountId &&
+              order.items.some(
+                (it) =>
+                  it.productId === s.productId &&
+                  it.packageId === s.packageId &&
+                  it.commercialSnapshot.capturedAt === s.purchasedSnapshot.capturedAt,
+              ),
+        );
+        const allItemsRefunded =
+          order.items.length <= 1 ||
+          (orderSubs.length >= order.items.length && orderSubs.every((s) => s.status === 'REFUNDED'));
+        if (allItemsRefunded) {
+          order.status = 'REFUNDED';
+        }
+      }
     } else if (decision === 'REJECT') {
       refund.status = 'REJECTED';
     } else {
@@ -207,6 +271,7 @@ adminOverviewRoutes.patch(
   requireAdminPermission('support:manage'),
   (req: AuthedRequest, res) => {
     const state = getState();
+    const actor = resolveAdminActor(req)!;
     const tkt = state.supportTickets.find((t) => t.id === req.params.ticketId);
     if (!tkt) {
       res.status(404).json({ error: 'Ticket not found.' });
@@ -216,6 +281,11 @@ adminOverviewRoutes.patch(
       status?: unknown;
       reply?: unknown;
     };
+    const cleanReply = typeof reply === 'string' ? reply.trim().slice(0, 1000) : '';
+    if (status === undefined && !cleanReply) {
+      res.status(400).json({ error: 'Provide a status update or non-empty reply message.' });
+      return;
+    }
     if (status !== undefined) {
       if (typeof status !== 'string' || !['OPEN', 'IN_PROGRESS', 'ESCALATED', 'RESOLVED'].includes(status)) {
         res.status(400).json({ error: 'Invalid ticket status.' });
@@ -223,7 +293,16 @@ adminOverviewRoutes.patch(
       }
       tkt.status = status as 'OPEN' | 'IN_PROGRESS' | 'ESCALATED' | 'RESOLVED';
     }
-    if (typeof reply === 'string' && reply.trim()) tkt.lastMessage = reply.trim().slice(0, 1000);
+    if (cleanReply) tkt.lastMessage = cleanReply;
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'SUPPORT_TICKET_UPDATED',
+      targetType: 'TICKET',
+      targetId: tkt.id,
+      summary: `${actor.name} updated ticket ${tkt.ticketNumber} (${tkt.status})${cleanReply ? ' with reply' : ''}.`,
+    });
     saveState(state);
     res.json({ ticket: tkt });
   },
@@ -259,5 +338,36 @@ adminOverviewRoutes.post(
     });
     saveState(state);
     res.json({ recoveryRequest: rec });
+  },
+);
+
+adminOverviewRoutes.get(
+  '/api/v1/admin/recovery/:recId/attachments/:attachmentId',
+  requireAuth,
+  requireAdminPermission('orgs:verify'),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const rec = state.recoveryRequests.find((r) => r.id === req.params.recId);
+    const att = rec?.attachments?.find((a) => a.id === req.params.attachmentId);
+    if (!rec || !att) {
+      res.status(404).json({ error: 'Recovery attachment not found.' });
+      return;
+    }
+    const safePath = resolveSafeRecoveryAttachmentPath(att.storedName);
+    if (!safePath || !fs.existsSync(safePath)) {
+      res.status(404).json({ error: 'Attachment file is missing on disk.' });
+      return;
+    }
+    const isDownload = req.query.download === '1';
+    const safeDispositionName = att.fileName.replace(/["\r\n\\]/g, '_');
+    res.setHeader('Content-Type', att.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader(
+      'Content-Disposition',
+      `${isDownload ? 'attachment' : 'inline'}; filename="${safeDispositionName}"`,
+    );
+    res.sendFile(safePath);
   },
 );

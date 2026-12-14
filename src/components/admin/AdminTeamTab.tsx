@@ -1,5 +1,5 @@
-import React from 'react';
-import { Lock, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Lock, Sliders, Trash2 } from 'lucide-react';
 import { ADMIN_UI, PERMISSION_LABELS, ROLE_PRESETS } from './constants';
 import type { AdminPermission, AdminRole, PublicUser, StaffAdmin } from '../../types';
 
@@ -24,7 +24,10 @@ interface AdminTeamTabProps {
     }>
   >;
   onCreateStaffAdmin: (e: React.FormEvent) => void;
-  onUpdateStaffAdmin: (staffId: string, patch: { status?: 'ACTIVE' | 'SUSPENDED'; adminRole?: AdminRole }) => void;
+  onUpdateStaffAdmin: (
+    staffId: string,
+    patch: { status?: 'ACTIVE' | 'SUSPENDED'; adminRole?: AdminRole; permissions?: AdminPermission[] },
+  ) => void;
   onRemoveStaffAdmin: (staffId: string) => void;
 }
 
@@ -39,6 +42,9 @@ export const AdminTeamTab: React.FC<AdminTeamTabProps> = ({
   onRemoveStaffAdmin,
 }) => {
   const canManageAdmins = hasPermission('admins:manage');
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [editingPermsId, setEditingPermsId] = useState<string | null>(null);
+  const [permDraft, setPermDraft] = useState<AdminPermission[]>([]);
 
   return (
     <div className="space-y-5">
@@ -94,7 +100,7 @@ export const AdminTeamTab: React.FC<AdminTeamTabProps> = ({
                     </div>
 
                     {canManageAdmins && staff.id !== currentUser.id && (
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <select
                           aria-label={`Role for ${staff.fullName}`}
                           value={staff.adminRole}
@@ -110,6 +116,22 @@ export const AdminTeamTab: React.FC<AdminTeamTabProps> = ({
                         </select>
                         <button
                           type="button"
+                          onClick={() => {
+                            if (editingPermsId === staff.id) {
+                              setEditingPermsId(null);
+                            } else {
+                              setEditingPermsId(staff.id);
+                              setPermDraft([...staff.permissions]);
+                            }
+                          }}
+                          className={ADMIN_UI.btnSecondary}
+                          aria-label={`Edit permissions for ${staff.fullName}`}
+                        >
+                          <Sliders className="w-3.5 h-3.5" />
+                          <span>Scopes</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() =>
                             onUpdateStaffAdmin(staff.id, {
                               status: staff.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
@@ -119,20 +141,84 @@ export const AdminTeamTab: React.FC<AdminTeamTabProps> = ({
                         >
                           {staff.status === 'ACTIVE' ? 'Suspend' : 'Activate'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveStaffAdmin(staff.id)}
-                          className={ADMIN_UI.btnDangerOutline}
-                          aria-label={`Remove ${staff.fullName}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmRemoveId === staff.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmRemoveId(null);
+                                onRemoveStaffAdmin(staff.id);
+                              }}
+                              className={ADMIN_UI.btnDangerSolid}
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(null)}
+                              className={ADMIN_UI.btnSecondary}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveId(staff.id)}
+                            className={ADMIN_UI.btnDangerOutline}
+                            aria-label={`Remove ${staff.fullName}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
                   <div className="text-[11px] font-mono text-slate-500 leading-relaxed">
                     {staff.permissions.join(' · ')}
                   </div>
+                  {canManageAdmins && editingPermsId === staff.id && (
+                    <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {PERMISSION_LABELS.map((perm) => (
+                          <label key={perm.id} className="flex items-center gap-2 cursor-pointer text-slate-700">
+                            <input
+                              type="checkbox"
+                              checked={permDraft.includes(perm.id)}
+                              onChange={(e) =>
+                                setPermDraft((prev) =>
+                                  e.target.checked
+                                    ? [...prev, perm.id]
+                                    : prev.filter((x) => x !== perm.id),
+                                )
+                              }
+                            />
+                            <span className="truncate">{perm.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingPermsId(null)}
+                          className={ADMIN_UI.btnSecondary}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={permDraft.length === 0}
+                          onClick={() => {
+                            onUpdateStaffAdmin(staff.id, { permissions: permDraft });
+                            setEditingPermsId(null);
+                          }}
+                          className={ADMIN_UI.btnPrimary}
+                        >
+                          Save Scopes
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -232,8 +318,13 @@ export const AdminTeamTab: React.FC<AdminTeamTabProps> = ({
                 </div>
               </div>
 
+              {newStaffForm.permissions.length === 0 && (
+                <div className="text-[11px] text-red-700">Select at least one permission.</div>
+              )}
+
               <button
                 type="submit"
+                disabled={newStaffForm.permissions.length === 0}
                 className={`${ADMIN_UI.btnPrimary} w-full`}
               >
                 Create Staff Admin

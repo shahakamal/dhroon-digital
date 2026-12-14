@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText, Lock, Printer, Tag, Trash2 } from 'lucide-react';
+import { Building2, Check, Copy, Download, FileText, Lock, Printer, Smartphone, Tag, Trash2 } from 'lucide-react';
 import { formatMoney, type CurrencyCode } from '../../utils/currency';
 import { ADMIN_UI } from './constants';
 import type {
   AdminPermission,
   DiscountCoupon,
   Order,
+  PayledgerPublicStatus,
+  PaymentAccount,
+  PaymentAccountType,
   RefundRequest,
   TaxConfig,
 } from '../../types';
@@ -40,10 +43,36 @@ interface ApprovalsLicensesTabProps {
   taxForm: TaxConfig;
   onTaxFormChange: React.Dispatch<React.SetStateAction<TaxConfig>>;
   onSaveTaxConfig: (e: React.FormEvent) => void;
-  preferredSubTab?: 'APPROVALS' | 'REVENUE' | 'PROMOS_TAX';
+  paymentAccounts: PaymentAccount[];
+  payledgerStatus?: PayledgerPublicStatus;
+  primaryDomain?: string;
+  paymentAccountForm: {
+    accountType: PaymentAccountType;
+    providerName: string;
+    accountTitle: string;
+    accountNumber: string;
+    branchName: string;
+    routingNumber: string;
+    instructions: string;
+  };
+  onPaymentAccountFormChange: React.Dispatch<
+    React.SetStateAction<{
+      accountType: PaymentAccountType;
+      providerName: string;
+      accountTitle: string;
+      accountNumber: string;
+      branchName: string;
+      routingNumber: string;
+      instructions: string;
+    }>
+  >;
+  onCreatePaymentAccount: (e: React.FormEvent) => void;
+  onTogglePaymentAccount: (accountId: string, active: boolean) => void;
+  onDeletePaymentAccount: (accountId: string) => void;
+  preferredSubTab?: 'APPROVALS' | 'BANK_ACCOUNTS' | 'REVENUE' | 'PROMOS_TAX';
 }
 
-type CommerceSubTab = 'APPROVALS' | 'REVENUE' | 'PROMOS_TAX';
+type CommerceSubTab = 'APPROVALS' | 'BANK_ACCOUNTS' | 'REVENUE' | 'PROMOS_TAX';
 
 export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
   orders,
@@ -73,6 +102,14 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
   taxForm,
   onTaxFormChange,
   onSaveTaxConfig,
+  paymentAccounts,
+  payledgerStatus,
+  primaryDomain,
+  paymentAccountForm,
+  onPaymentAccountFormChange,
+  onCreatePaymentAccount,
+  onTogglePaymentAccount,
+  onDeletePaymentAccount,
   preferredSubTab,
 }) => {
   const [subTab, setSubTab] = useState<CommerceSubTab>(() =>
@@ -82,6 +119,8 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
       : 'APPROVALS'),
   );
   const [orderFilter, setOrderFilter] = useState<'ALL' | 'PENDING_VERIFICATION'>('ALL');
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{ type: 'account' | 'coupon'; id: string } | null>(null);
 
   useEffect(() => {
     if (preferredSubTab) {
@@ -93,6 +132,7 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
   const canDecideRefunds = hasPermission('refunds:decide');
   const canManagePromos = canVerifyOrders || hasPermission('catalog:manage');
   const canEditTax = canVerifyOrders || hasPermission('system:settings');
+  const canManagePaymentAccounts = canVerifyOrders || canEditTax;
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'PENDING_VERIFICATION').length;
   const pendingRefundsCount = refundRequests.filter((r) => r.status === 'PENDING').length;
@@ -110,6 +150,13 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
           className={ADMIN_UI.subTabBtn(subTab === 'APPROVALS')}
         >
           Approvals & Refunds{pendingOrdersCount + pendingRefundsCount > 0 ? ` (${pendingOrdersCount + pendingRefundsCount})` : ''}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('BANK_ACCOUNTS')}
+          className={ADMIN_UI.subTabBtn(subTab === 'BANK_ACCOUNTS')}
+        >
+          Bank & MFS Accounts ({paymentAccounts.filter((a) => a.active).length})
         </button>
         <button
           type="button"
@@ -185,10 +232,18 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
                       </div>
                       <div className="text-slate-500 mt-0.5">
                         {ord.items.map((it) => it.commercialSnapshot.productName).join(', ')} · {ord.paymentMethod}
-                        {ord.bankReference ? ` (${ord.bankReference})` : ''}
+                        {ord.paymentAccountLabel ? ` · Paid to: ${ord.paymentAccountLabel}` : ''}
+                        {ord.payledgerInvoiceRef || ord.payledgerInvoiceId
+                          ? ` · Invoice: ${ord.payledgerInvoiceRef || ord.payledgerInvoiceId}`
+                          : ''}
+                        {ord.payledgerTxId ? ` · Tx: ${ord.payledgerTxId}` : ''}
+                        {ord.bankReference ? ` · Ref: ${ord.bankReference}` : ''}
                         {ord.discountCode ? ` · Promo: ${ord.discountCode}` : ''}
                         {ord.taxUsd && ord.taxUsd > 0 ? ` · ${ord.taxLabel ?? 'Tax'}: ${formatMoney(ord.taxUsd, currency)}` : ''}
                       </div>
+                      {ord.payledgerRejectionReason && (
+                        <div className="text-red-700 mt-0.5">{ord.payledgerRejectionReason}</div>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span className="font-mono font-semibold text-slate-900 tabular-nums mr-1">
@@ -270,6 +325,277 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
         </div>
       )}
 
+      {subTab === 'BANK_ACCOUNTS' && (
+        <div className="space-y-6">
+          <div className={`${ADMIN_UI.card} p-5 flex flex-col md:flex-row md:items-center justify-between gap-4`}>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className={ADMIN_UI.sectionTitle}>PayLedger Automated Gateway</h2>
+                <span
+                  className={`font-mono text-[11px] font-medium px-2 py-0.5 rounded ${
+                    payledgerStatus?.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                  }`}
+                >
+                  API Key: {payledgerStatus?.enabled ? 'Configured' : 'Not Set'}
+                </span>
+                <span
+                  className={`font-mono text-[11px] font-medium px-2 py-0.5 rounded ${
+                    payledgerStatus?.webhookConfigured ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                  }`}
+                >
+                  Webhook Secret: {payledgerStatus?.webhookConfigured ? 'Configured' : 'Not Set'}
+                </span>
+              </div>
+              <p className={ADMIN_UI.sectionDesc}>
+                Configure <span className="font-mono">PAYLEDGER_API_KEY</span> and{' '}
+                <span className="font-mono">PAYLEDGER_WEBHOOK_SECRET</span> in your server{' '}
+                <span className="font-mono">.env</span>, and register this Webhook URL in{' '}
+                <span className="font-mono">{payledgerStatus?.baseUrl || 'https://payment.dhroon.xyz'}</span>:
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <code className="px-3 py-1.5 text-[11px] font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-800 max-w-full overflow-x-auto">
+                {`https://${(primaryDomain || 'dhroon.digital').replace(/^https?:\/\//i, '').replace(/\/+$/, '')}${payledgerStatus?.webhookPath || '/api/v1/webhooks/payledger'}`}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `https://${(primaryDomain || 'dhroon.digital').replace(/^https?:\/\//i, '').replace(/\/+$/, '')}${payledgerStatus?.webhookPath || '/api/v1/webhooks/payledger'}`;
+                  if (navigator.clipboard?.writeText) {
+                    navigator.clipboard
+                      .writeText(url)
+                      .then(() => {
+                        setCopiedWebhook(true);
+                        setTimeout(() => setCopiedWebhook(false), 2000);
+                      })
+                      .catch(() => {});
+                  }
+                }}
+                className={ADMIN_UI.btnSecondary}
+              >
+                {copiedWebhook ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedWebhook ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className={`${ADMIN_UI.card} p-6 lg:col-span-5 space-y-4`}>
+            <div>
+              <h2 className={ADMIN_UI.sectionTitle}>Add Bank or Mobile Banking Account</h2>
+              <p className={ADMIN_UI.sectionDesc}>
+                Active accounts added here appear directly on dhroon.digital checkout for DhroonPOS & software payments.
+              </p>
+            </div>
+
+            {canManagePaymentAccounts ? (
+              <form onSubmit={onCreatePaymentAccount} className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onPaymentAccountFormChange((p) => ({ ...p, accountType: 'BANK' }))}
+                    className={`py-2 px-3 rounded-lg border font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                      paymentAccountForm.accountType === 'BANK'
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-300 text-slate-700 bg-white'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>Bank Account</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPaymentAccountFormChange((p) => ({ ...p, accountType: 'MOBILE_BANKING' }))}
+                    className={`py-2 px-3 rounded-lg border font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                      paymentAccountForm.accountType === 'MOBILE_BANKING'
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-300 text-slate-700 bg-white'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>bKash / Nagad / Rocket</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">
+                    {paymentAccountForm.accountType === 'BANK' ? 'Bank Name' : 'Mobile Wallet Provider'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={paymentAccountForm.providerName}
+                    onChange={(e) => onPaymentAccountFormChange((p) => ({ ...p, providerName: e.target.value }))}
+                    placeholder={paymentAccountForm.accountType === 'BANK' ? 'e.g. Dutch-Bangla Bank PLC' : 'e.g. bKash Merchant / Nagad'}
+                    className={ADMIN_UI.input}
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">Account Holder / Merchant Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={paymentAccountForm.accountTitle}
+                    onChange={(e) => onPaymentAccountFormChange((p) => ({ ...p, accountTitle: e.target.value }))}
+                    placeholder="e.g. Dhroon Digital Ltd"
+                    className={ADMIN_UI.input}
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">
+                    {paymentAccountForm.accountType === 'BANK' ? 'Bank Account Number' : 'MFS / Wallet Number'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={paymentAccountForm.accountNumber}
+                    onChange={(e) => onPaymentAccountFormChange((p) => ({ ...p, accountNumber: e.target.value }))}
+                    placeholder={paymentAccountForm.accountType === 'BANK' ? 'e.g. 1011100023456' : 'e.g. 017XXXXXXXX'}
+                    className={`${ADMIN_UI.input} font-mono`}
+                  />
+                </div>
+
+                {paymentAccountForm.accountType === 'BANK' && (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-medium text-slate-600 mb-1">Branch (Optional)</label>
+                      <input
+                        type="text"
+                        value={paymentAccountForm.branchName}
+                        onChange={(e) => onPaymentAccountFormChange((p) => ({ ...p, branchName: e.target.value }))}
+                        placeholder="e.g. Gulshan Branch"
+                        className={ADMIN_UI.input}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-600 mb-1">Routing No. (Optional)</label>
+                      <input
+                        type="text"
+                        value={paymentAccountForm.routingNumber}
+                        onChange={(e) => onPaymentAccountFormChange((p) => ({ ...p, routingNumber: e.target.value }))}
+                        placeholder="e.g. 090261725"
+                        className={`${ADMIN_UI.input} font-mono`}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">Checkout Instructions (Optional)</label>
+                  <input
+                    type="text"
+                    value={paymentAccountForm.instructions}
+                    onChange={(e) => onPaymentAccountFormChange((p) => ({ ...p, instructions: e.target.value }))}
+                    placeholder="e.g. Send Money / Payment and submit Transaction ID"
+                    className={ADMIN_UI.input}
+                  />
+                </div>
+
+                <button type="submit" className={`${ADMIN_UI.btnPrimary} w-full`}>
+                  Add Payment Account to Checkout
+                </button>
+              </form>
+            ) : (
+              <div className={ADMIN_UI.readOnlyBanner}>
+                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Read-only: requires order verification or system settings permission.</span>
+              </div>
+            )}
+          </div>
+
+          <div className={`${ADMIN_UI.card} lg:col-span-7 overflow-hidden`}>
+            <div className={ADMIN_UI.cardHeader}>
+              <div>
+                <h2 className={ADMIN_UI.sectionTitle}>Configured Payment Accounts</h2>
+                <p className={ADMIN_UI.sectionDesc}>
+                  Only ACTIVE accounts are displayed to customers at dhroon.digital checkout.
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {paymentAccounts.filter((a) => a.active).length} active / {paymentAccounts.length} total
+              </span>
+            </div>
+            <div className={ADMIN_UI.dividerList}>
+              {paymentAccounts.length === 0 ? (
+                <div className="p-8 text-center text-slate-500">
+                  No bank or mobile banking accounts added yet. Add one on the left to start accepting payments on dhroon.digital.
+                </div>
+              ) : (
+                paymentAccounts.map((acct) => (
+                  <div key={acct.id} className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900">{acct.providerName}</span>
+                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                          {acct.accountType === 'MOBILE_BANKING' ? 'MFS' : 'BANK'}
+                        </span>
+                        <span className={`font-mono text-[11px] font-medium ${acct.active ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          {acct.active ? 'ACTIVE' : 'PAUSED'}
+                        </span>
+                      </div>
+                      <div className="font-mono text-xs text-slate-900">
+                        {acct.accountNumber} · <span className="font-sans text-slate-600">{acct.accountTitle}</span>
+                      </div>
+                      {(acct.branchName || acct.routingNumber || acct.instructions) && (
+                        <div className="text-[11px] text-slate-500">
+                          {[acct.branchName ? `Branch: ${acct.branchName}` : null, acct.routingNumber ? `Routing: ${acct.routingNumber}` : null, acct.instructions]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                    {canManagePaymentAccounts && (
+                      <div className="flex items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onTogglePaymentAccount(acct.id, !acct.active)}
+                          className="text-slate-700 font-medium hover:text-slate-900 underline cursor-pointer"
+                        >
+                          {acct.active ? 'Pause' : 'Activate'}
+                        </button>
+                        {confirmDelete?.type === 'account' && confirmDelete.id === acct.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDelete(null);
+                                onDeletePaymentAccount(acct.id);
+                              }}
+                              className="px-2 py-0.5 text-[11px] font-medium text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className="text-slate-600 hover:underline cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete({ type: 'account', id: acct.id })}
+                            className="text-red-700 hover:text-red-800 cursor-pointer"
+                            aria-label={`Delete ${acct.providerName}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+          </div>
+        </div>
+      )}
+
       {subTab === 'REVENUE' && (
         <div className={`${ADMIN_UI.card} p-6 space-y-5`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -345,7 +671,7 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs overflow-hidden">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs overflow-hidden">
             {methodBreakdown.map((mb) => (
               <div key={mb.method} className="px-4 py-3 flex items-center justify-between">
                 <div>
@@ -435,14 +761,36 @@ export const ApprovalsLicensesTab: React.FC<ApprovalsLicensesTabProps> = ({
                         >
                           {c.active ? 'Pause' : 'Activate'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteCoupon(c.id)}
-                          className="text-red-700 hover:text-red-800 cursor-pointer"
-                          aria-label={`Delete ${c.code}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDelete?.type === 'coupon' && confirmDelete.id === c.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDelete(null);
+                                onDeleteCoupon(c.id);
+                              }}
+                              className="px-2 py-0.5 text-[11px] font-medium text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className="text-slate-600 hover:underline cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete({ type: 'coupon', id: c.id })}
+                            className="text-red-700 hover:text-red-800 cursor-pointer"
+                            aria-label={`Delete ${c.code}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

@@ -1,9 +1,13 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { HardDrive, ShoppingBag } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import type {
   KnowledgeArticle,
   MaintenanceConfig,
+  PayledgerPaymentInstructions,
+  PayledgerProviderCode,
+  PayledgerPublicStatus,
+  PaymentAccount,
   PaymentMethod,
   PublicUser,
   SoftwarePackage,
@@ -12,17 +16,19 @@ import type {
   TaxConfig,
 } from '../../types';
 import { formatMoney, SUPPORTED_CURRENCIES, type CurrencyCode } from '../../utils/currency';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { BrandLogo } from '../common/BrandLogo';
 import { OptimizedImage } from '../common/OptimizedImage';
+import { PayledgerHostedModal } from '../common/PayledgerHostedModal';
 import { ProductCatalog } from './ProductCatalog';
 
-const AccountRecoveryModal = lazy(() =>
+const AccountRecoveryModal = lazyWithRetry(() =>
   import('./AccountRecoveryModal').then((m) => ({ default: m.AccountRecoveryModal })),
 );
-const CheckoutDrawer = lazy(() =>
+const CheckoutDrawer = lazyWithRetry(() =>
   import('./CheckoutDrawer').then((m) => ({ default: m.CheckoutDrawer })),
 );
-const InstallerModal = lazy(() =>
+const InstallerModal = lazyWithRetry(() =>
   import('./InstallerModal').then((m) => ({ default: m.InstallerModal })),
 );
 
@@ -36,19 +42,27 @@ interface PublicWebsiteProps {
   releases: SoftwareRelease[];
   maintenance: MaintenanceConfig;
   taxConfig: TaxConfig;
+  paymentAccounts: PaymentAccount[];
+  payledgerConfig: PayledgerPublicStatus;
   knowledgeBase: KnowledgeArticle[];
   user: PublicUser | null;
   authToken: string | null;
   cart: CartItem[];
   checkoutOpen: boolean;
   onSetCheckoutOpen: (open: boolean) => void;
+  paymentMethod: PaymentMethod;
+  onPaymentMethodChange: (method: PaymentMethod) => void;
+  payledgerProvider: PayledgerProviderCode;
+  onPayledgerProviderChange: (provider: PayledgerProviderCode) => void;
+  appliedCoupon: { code: string; discountPercent: number } | null;
+  onAppliedCouponChange: (coupon: { code: string; discountPercent: number } | null) => void;
   onAddToCart: (product: SoftwareProduct, pkg: SoftwarePackage) => void;
   onRemoveFromCart: (packageId: string) => void;
   onClearCart: () => void;
   onNavigatePortal: () => void;
   onNavigateLoginForCheckout: () => void;
   onNavigateLogin: () => void;
-  onOrderSuccess: (message: string, issuedLicenseKeys?: string[]) => void;
+  onOrderSuccess: (message: string, issuedLicenseKeys?: string[], payledgerCheckoutUrl?: string | null) => void;
   superAdminDomain: string;
   currency: CurrencyCode;
   onCurrencyChange: (code: CurrencyCode) => void;
@@ -62,12 +76,20 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   releases,
   maintenance,
   taxConfig,
+  paymentAccounts,
+  payledgerConfig,
   knowledgeBase,
   user,
   authToken,
   cart,
   checkoutOpen,
   onSetCheckoutOpen,
+  paymentMethod,
+  onPaymentMethodChange,
+  payledgerProvider,
+  onPayledgerProviderChange,
+  appliedCoupon,
+  onAppliedCouponChange,
   onAddToCart,
   onRemoveFromCart,
   onClearCart,
@@ -87,22 +109,31 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const setCategoryFilter = onCategoryFilterChange ?? setInternalCategoryFilter;
   const [selectedPackages, setSelectedPackages] = useState<Record<string, string>>({});
   const [installerModalProduct, setInstallerModalProduct] = useState<SoftwareProduct | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('GATEWAY');
+  const [selectedPaymentAccountId, setSelectedPaymentAccountId] = useState<string>('');
   const [bankReference, setBankReference] = useState('');
   const [promoInput, setPromoInput] = useState('');
-  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountPercent: number } | null>(null);
   const [promoError, setPromoError] = useState<string | null>(null);
   const [promoBusy, setPromoBusy] = useState(false);
   const [checkoutNonce, setCheckoutNonce] = useState<number>(() => Date.now());
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [pendingPayledger, setPendingPayledger] = useState<PayledgerPaymentInstructions | null>(null);
+  const [senderNumber, setSenderNumber] = useState('');
+  const [submittedTxId, setSubmittedTxId] = useState('');
+  const [payledgerProofBusy, setPayledgerProofBusy] = useState(false);
+  const [payledgerStatusNote, setPayledgerStatusNote] = useState<string | null>(null);
+  const [payledgerTerminalFailed, setPayledgerTerminalFailed] = useState(false);
+  const [hostedPopupOpen, setHostedPopupOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recoveryForm, setRecoveryForm] = useState({
     applicantName: '',
     emailOrMobile: '',
     handwrittenApplicationSummary: '',
     identityDocRef: '',
+    mobileVerificationToken: '',
   });
+  const [recoveryFiles, setRecoveryFiles] = useState<File[]>([]);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryStatus, setRecoveryStatus] = useState<string | null>(null);
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
 
@@ -136,10 +167,11 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           body: { code: promoInput.trim() },
         },
       );
-      setAppliedCoupon({ code: res.code, discountPercent: res.discountPercent });
+      onAppliedCouponChange({ code: res.code, discountPercent: res.discountPercent });
       setPromoInput('');
+      setCheckoutNonce(Date.now());
     } catch (err) {
-      setAppliedCoupon(null);
+      onAppliedCouponChange(null);
       setPromoError(err instanceof Error ? err.message : 'Invalid promo code.');
     } finally {
       setPromoBusy(false);
@@ -147,10 +179,207 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   };
 
   const handleBuyPackage = (product: SoftwareProduct, pkg: SoftwarePackage) => {
+    if (payledgerTerminalFailed) {
+      setHostedPopupOpen(false);
+      setPendingPayledger(null);
+      setPayledgerTerminalFailed(false);
+      setPayledgerStatusNote(null);
+      setSenderNumber('');
+      setSubmittedTxId('');
+    }
     onAddToCart(product, pkg);
     setCheckoutError(null);
     setCheckoutNonce(Date.now());
     onSetCheckoutOpen(true);
+  };
+
+  const handleResetPendingPayledger = () => {
+    setHostedPopupOpen(false);
+    setPendingPayledger(null);
+    setPayledgerTerminalFailed(false);
+    setPayledgerStatusNote(null);
+    setSenderNumber('');
+    setSubmittedTxId('');
+    setCheckoutError(null);
+    setCheckoutNonce(Date.now());
+  };
+
+  const handleRemoveCartItem = (packageId: string) => {
+    onRemoveFromCart(packageId);
+    setCheckoutError(null);
+    setCheckoutNonce(Date.now());
+  };
+
+  const handlePaymentMethodSelect = (method: PaymentMethod) => {
+    onPaymentMethodChange(method);
+    setCheckoutError(null);
+    setCheckoutNonce(Date.now());
+  };
+
+  const handlePayledgerProviderSelect = (provider: PayledgerProviderCode) => {
+    onPayledgerProviderChange(provider);
+    setCheckoutError(null);
+    setCheckoutNonce(Date.now());
+  };
+
+  const effectivePaymentMethod: 'PAYLEDGER' | 'MANUAL_BANK' =
+    paymentMethod === 'PAYLEDGER' && payledgerConfig.enabled
+      ? 'PAYLEDGER'
+      : paymentAccounts.length > 0
+      ? 'MANUAL_BANK'
+      : payledgerConfig.enabled
+      ? 'PAYLEDGER'
+      : 'MANUAL_BANK';
+
+  const completePayledgerConfirmation = useCallback(
+    (orderNumber: string, issuedKeys: string[], checkoutUrl?: string | null) => {
+      setHostedPopupOpen(false);
+      setPendingPayledger(null);
+      setPayledgerTerminalFailed(false);
+      setSenderNumber('');
+      setSubmittedTxId('');
+      setPayledgerStatusNote(null);
+      setCheckoutError(null);
+      onSetCheckoutOpen(false);
+      onOrderSuccess(
+        `Order ${orderNumber} payment verified! Your software license is now active.`,
+        issuedKeys,
+        checkoutUrl ?? null,
+      );
+    },
+    [onOrderSuccess, onSetCheckoutOpen],
+  );
+
+  const checkPayledgerOrderStatus = useCallback(
+    async (silent = false) => {
+      if (!pendingPayledger || !authToken) return;
+      if (!silent) {
+        setCheckoutError(null);
+        setPayledgerProofBusy(true);
+      }
+      try {
+        const res = await apiRequest<{
+          order: { id: string; orderNumber: string; status: string; payledgerCheckoutUrl?: string };
+          licenses?: Array<{ readableLicenseId: string }>;
+          licenseKey?: string | null;
+          payledgerStatus?: string;
+          paymentStatus?: string | null;
+        }>(`/api/v1/orders/${pendingPayledger.orderId}/payledger-status`, {
+          token: authToken,
+        });
+
+        const issuedKeys =
+          res.licenses && res.licenses.length > 0
+            ? res.licenses.map((l) => l.readableLicenseId)
+            : res.licenseKey
+            ? [res.licenseKey]
+            : [];
+
+        if (res.order.status === 'CONFIRMED') {
+          completePayledgerConfirmation(
+            res.order.orderNumber,
+            issuedKeys,
+            pendingPayledger.checkoutUrl || res.order.payledgerCheckoutUrl || null,
+          );
+          return;
+        }
+        if (res.order.status === 'FAILED') {
+          setHostedPopupOpen(false);
+          setPayledgerTerminalFailed(true);
+          setCheckoutNonce(Date.now());
+          setCheckoutError('PayLedger marked this invoice as rejected or expired. Please create a new order.');
+          return;
+        }
+        if (!silent) {
+          setPayledgerStatusNote(
+            `Current status: ${res.paymentStatus || res.payledgerStatus || 'PENDING_VERIFICATION'}. Waiting for SMS settlement match.`,
+          );
+        }
+      } catch (err) {
+        if (!silent) {
+          setCheckoutError(err instanceof Error ? err.message : 'Unable to check payment status.');
+        }
+      } finally {
+        if (!silent) {
+          setPayledgerProofBusy(false);
+        }
+      }
+    },
+    [authToken, completePayledgerConfirmation, pendingPayledger],
+  );
+
+  useEffect(() => {
+    if (!checkoutOpen || !pendingPayledger || !authToken || payledgerTerminalFailed) return;
+    const timer = window.setInterval(() => {
+      checkPayledgerOrderStatus(true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [authToken, checkPayledgerOrderStatus, checkoutOpen, payledgerTerminalFailed, pendingPayledger]);
+
+  const handlePayledgerProofSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingPayledger || !authToken) return;
+    setCheckoutError(null);
+    setPayledgerStatusNote(null);
+    if (senderNumber.trim().length < 6) {
+      setCheckoutError('Enter the mobile number you sent money from.');
+      return;
+    }
+    setPayledgerProofBusy(true);
+    try {
+      const res = await apiRequest<{
+        order: { id: string; orderNumber: string; status: string; payledgerRejectionReason?: string };
+        licenses?: Array<{ readableLicenseId: string }>;
+        licenseKey?: string | null;
+        verificationOutcome?: string | null;
+        paymentStatus?: string | null;
+        reason?: string | null;
+      }>(`/api/v1/orders/${pendingPayledger.orderId}/payledger-submit`, {
+        method: 'POST',
+        token: authToken,
+        body: {
+          providerCode: pendingPayledger.providerCode,
+          senderNumber: senderNumber.trim(),
+          submittedTxId: submittedTxId.trim() || null,
+        },
+      });
+
+      const issuedKeys =
+        res.licenses && res.licenses.length > 0
+          ? res.licenses.map((l) => l.readableLicenseId)
+          : res.licenseKey
+          ? [res.licenseKey]
+          : [];
+
+      if (res.order.status === 'CONFIRMED') {
+        completePayledgerConfirmation(
+          res.order.orderNumber,
+          issuedKeys,
+          pendingPayledger.checkoutUrl || null,
+        );
+        return;
+      }
+
+      if (res.order.status === 'FAILED') {
+        setPayledgerTerminalFailed(true);
+        setCheckoutNonce(Date.now());
+        setCheckoutError(
+          res.reason ||
+            res.order.payledgerRejectionReason ||
+            'PayLedger marked this invoice as rejected or expired. Please create a new order.',
+        );
+        return;
+      }
+
+      setPayledgerStatusNote(
+        res.reason ||
+          `Proof submitted (${res.verificationOutcome || res.paymentStatus || 'PENDING'}). Checking automatically every 5s for SMS settlement.`,
+      );
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : 'Verification submission failed.');
+    } finally {
+      setPayledgerProofBusy(false);
+    }
   };
 
   const handleCheckout = async (e: React.FormEvent) => {
@@ -161,28 +390,57 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       onNavigateLoginForCheckout();
       return;
     }
-    if (paymentMethod === 'MANUAL_BANK' && bankReference.trim().length < 5) {
-      setCheckoutError('Please enter your bank transfer reference number (at least 5 characters).');
+
+    const effectiveAccountId =
+      paymentAccounts.some((a) => a.id === selectedPaymentAccountId)
+        ? selectedPaymentAccountId
+        : paymentAccounts[0]?.id ?? '';
+
+    if (effectivePaymentMethod === 'MANUAL_BANK') {
+      if (!effectiveAccountId) {
+        setCheckoutError('No active Bank or Mobile Banking account is available yet. Contact administrator.');
+        return;
+      }
+      if (bankReference.trim().length < 4) {
+        setCheckoutError('Please enter your Transaction ID or Bank transfer reference (at least 4 characters).');
+        return;
+      }
+    } else if (!payledgerConfig.enabled) {
+      setCheckoutError('PayLedger gateway is not configured on the server yet.');
       return;
     }
+
     setCheckoutBusy(true);
     try {
       const idempotencyKey = `web_${user.id}_${checkoutNonce}`;
       const res = await apiRequest<{
-        order: { orderNumber: string; status: string };
+        order: { id: string; orderNumber: string; status: string; payledgerInvoiceRef?: string; payledgerCheckoutUrl?: string };
         licenses?: Array<{ readableLicenseId: string }>;
         licenseKey?: string | null;
+        payledgerCheckoutUrl?: string | null;
+        payledger?: PayledgerPaymentInstructions | null;
       }>('/api/v1/orders', {
         method: 'POST',
         token: authToken,
-        body: {
-          items: cart.map((c) => ({ productId: c.product.id, packageId: c.pkg.id })),
-          paymentMethod,
-          bankReference: paymentMethod === 'MANUAL_BANK' ? bankReference.trim() : undefined,
-          couponCode: appliedCoupon?.code,
-          displayCurrency: currency,
-          idempotencyKey,
-        },
+        body:
+          effectivePaymentMethod === 'PAYLEDGER'
+            ? {
+                items: cart.map((c) => ({ productId: c.product.id, packageId: c.pkg.id })),
+                paymentMethod: 'PAYLEDGER',
+                payledgerProviderCode: payledgerProvider,
+                couponCode: appliedCoupon?.code,
+                displayCurrency: currency,
+                idempotencyKey,
+              }
+            : {
+                items: cart.map((c) => ({ productId: c.product.id, packageId: c.pkg.id })),
+                paymentMethod: 'MANUAL_BANK',
+                paymentAccountId: effectiveAccountId,
+                bankReference: bankReference.trim(),
+                couponCode: appliedCoupon?.code,
+                displayCurrency: currency,
+                idempotencyKey,
+              },
       });
       const issuedKeys =
         res.licenses && res.licenses.length > 0
@@ -190,17 +448,33 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           : res.licenseKey
           ? [res.licenseKey]
           : [];
+      const payledgerUrl = res.payledgerCheckoutUrl || res.order.payledgerCheckoutUrl || null;
       onClearCart();
-      setAppliedCoupon(null);
+      setCheckoutNonce(Date.now());
+      onAppliedCouponChange(null);
       setPromoInput('');
       setPromoError(null);
-      onSetCheckoutOpen(false);
       setBankReference('');
+
+      if (effectivePaymentMethod === 'PAYLEDGER' && res.payledger && res.order.status !== 'CONFIRMED') {
+        setPayledgerTerminalFailed(false);
+        setSenderNumber('');
+        setSubmittedTxId('');
+        setPendingPayledger(res.payledger);
+        setPayledgerStatusNote(null);
+        setHostedPopupOpen(true);
+        return;
+      }
+
+      onSetCheckoutOpen(false);
       onOrderSuccess(
-        res.order.status === 'PENDING_VERIFICATION'
+        effectivePaymentMethod === 'PAYLEDGER'
+          ? `Order ${res.order.orderNumber} created via PayLedger${res.order.payledgerInvoiceRef ? ` (${res.order.payledgerInvoiceRef})` : ''}. Complete payment to activate your license automatically.`
+          : res.order.status === 'PENDING_VERIFICATION'
           ? `Order ${res.order.orderNumber} submitted! Your license will activate as soon as Super Admin verifies your bank transfer.`
           : `Order ${res.order.orderNumber} confirmed!`,
         issuedKeys,
+        payledgerUrl,
       );
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : 'Checkout failed.');
@@ -212,15 +486,55 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const handleRecoverySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRecoveryStatus(null);
+    if (!recoveryForm.mobileVerificationToken) {
+      setRecoveryStatus('Please verify your mobile number with the 6-digit OTP before submitting.');
+      return;
+    }
+    setRecoveryBusy(true);
     try {
+      const attachmentTokens: string[] = [];
+      for (const file of recoveryFiles) {
+        const buf = await file.arrayBuffer();
+        const uploadRes = await fetch('/api/v1/public/account-recovery/attachments', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name),
+            'X-Mobile': recoveryForm.emailOrMobile,
+            'X-Mobile-Verification-Token': recoveryForm.mobileVerificationToken,
+          },
+          body: buf,
+        });
+        if (!uploadRes.ok) {
+          const parsed = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(parsed.error || `Failed to upload "${file.name}".`);
+        }
+        const uploadedData = (await uploadRes.json()) as { attachmentToken?: string };
+        if (uploadedData.attachmentToken) {
+          attachmentTokens.push(uploadedData.attachmentToken);
+        }
+      }
+
       await apiRequest('/api/v1/public/account-recovery', {
         method: 'POST',
-        body: recoveryForm,
+        body: {
+          ...recoveryForm,
+          ...(attachmentTokens.length > 0 ? { attachmentTokens } : {}),
+        },
       });
       setRecoveryStatus('Application received. An administrator will verify your identity and follow up.');
-      setRecoveryForm({ applicantName: '', emailOrMobile: '', handwrittenApplicationSummary: '', identityDocRef: '' });
+      setRecoveryForm({
+        applicantName: '',
+        emailOrMobile: '',
+        handwrittenApplicationSummary: '',
+        identityDocRef: '',
+        mobileVerificationToken: '',
+      });
+      setRecoveryFiles([]);
     } catch (err) {
       setRecoveryStatus(err instanceof Error ? err.message : 'Submission failed.');
+    } finally {
+      setRecoveryBusy(false);
     }
   };
 
@@ -258,10 +572,20 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
               </a>
               <button
                 type="button"
-                onClick={user ? onNavigatePortal : onNavigateLogin}
-                className="px-5 py-2.5 text-sm font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                onClick={
+                  user
+                    ? user.role === 'SUPER_ADMIN'
+                      ? onOpenSuperAdminSite
+                      : onNavigatePortal
+                    : onNavigateLogin
+                }
+                className="px-5 py-2.5 text-sm font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {user ? 'Go to My Portal' : 'Sign In / Register'}
+                {user
+                  ? user.role === 'SUPER_ADMIN'
+                    ? 'Open Super Admin'
+                    : 'Go to My Portal'
+                  : 'Sign In / Register'}
               </button>
             </div>
           </div>
@@ -270,7 +594,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             {!imageErrors['hero'] ? (
               <OptimizedImage
                 src="/src/assets/images/hero_desktop_suite_1795764160085.jpg"
-                alt="Desktop workstations running Vektor software"
+                alt="Desktop workstations running Dhroon Digital software"
                 width={1080}
                 height={603}
                 priority
@@ -372,18 +696,29 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
         <div className="max-w-[1140px] mx-auto px-6 py-7 space-y-5 text-xs text-[#64748B]">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <BrandLogo variant="light" size="sm" label="Vektor Systems" />
+              <BrandLogo variant="light" size="sm" label="Dhroon Digital" />
               <span>· Desktop Software & Central Licensing</span>
             </div>
             <div className="flex flex-wrap items-center gap-5">
-              <button type="button" onClick={() => setRecoveryOpen(true)} className="hover:text-[#0F172A] underline">
+              <button
+                type="button"
+                onClick={() => {
+                  setRecoveryStatus(null);
+                  setRecoveryOpen(true);
+                }}
+                className="hover:text-[#0F172A] underline"
+              >
                 Account Recovery
               </button>
-              <button type="button" onClick={user ? onNavigatePortal : onNavigateLogin} className="hover:text-[#0F172A]">
+              <button
+                type="button"
+                onClick={user && user.role !== 'SUPER_ADMIN' ? onNavigatePortal : onNavigateLogin}
+                className="hover:text-[#0F172A] cursor-pointer"
+              >
                 Customer Portal
               </button>
-              <button type="button" onClick={onOpenSuperAdminSite} className="font-mono hover:text-[#0F172A]">
-                {superAdminDomain}
+              <button type="button" onClick={onOpenSuperAdminSite} className="hover:text-[#0F172A] cursor-pointer">
+                Super Admin
               </button>
             </div>
           </div>
@@ -402,7 +737,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     : 'bg-slate-50 text-[#334155] border-[#E2E8F0] hover:border-[#CBD5E1]'
                 }`}
               >
-                {cur.symbol} {cur.code}
+                {cur.symbol === cur.code ? cur.code : `${cur.symbol} ${cur.code}`}
               </button>
             ))}
           </div>
@@ -433,21 +768,52 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
         {checkoutOpen && (
           <CheckoutDrawer
             open={checkoutOpen}
-            onClose={() => onSetCheckoutOpen(false)}
+            onClose={() => {
+              if (pendingPayledger) {
+                const pendingRef = pendingPayledger;
+                const wasTerminalFailed = payledgerTerminalFailed;
+                setHostedPopupOpen(false);
+                setPendingPayledger(null);
+                setPayledgerTerminalFailed(false);
+                setPayledgerStatusNote(null);
+                setCheckoutError(null);
+                onSetCheckoutOpen(false);
+                if (!wasTerminalFailed) {
+                  onOrderSuccess(
+                    `Order ${pendingRef.orderNumber} (${pendingRef.invoiceRef}) is awaiting PayLedger settlement. Your license will unlock automatically once SMS matches.`,
+                    [],
+                    pendingRef.checkoutUrl || null,
+                  );
+                }
+                return;
+              }
+              onSetCheckoutOpen(false);
+            }}
             cart={cart}
-            onRemoveFromCart={onRemoveFromCart}
+            onRemoveFromCart={handleRemoveCartItem}
             currency={currency}
             onCurrencyChange={onCurrencyChange}
-            paymentMethod={paymentMethod}
-            onPaymentMethodChange={setPaymentMethod}
+            paymentAccounts={paymentAccounts}
+            payledgerConfig={payledgerConfig}
+            payledgerProvider={payledgerProvider}
+            onPayledgerProviderChange={handlePayledgerProviderSelect}
+            selectedPaymentAccountId={
+              paymentAccounts.some((a) => a.id === selectedPaymentAccountId)
+                ? selectedPaymentAccountId
+                : paymentAccounts[0]?.id ?? ''
+            }
+            onSelectPaymentAccountId={setSelectedPaymentAccountId}
+            paymentMethod={effectivePaymentMethod}
+            onPaymentMethodChange={handlePaymentMethodSelect}
             bankReference={bankReference}
             onBankReferenceChange={setBankReference}
             promoInput={promoInput}
             onPromoInputChange={setPromoInput}
             appliedCoupon={appliedCoupon}
             onClearCoupon={() => {
-              setAppliedCoupon(null);
+              onAppliedCouponChange(null);
               setPromoError(null);
+              setCheckoutNonce(Date.now());
             }}
             promoError={promoError}
             promoBusy={promoBusy}
@@ -462,16 +828,66 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             user={user}
             onCheckoutSubmit={handleCheckout}
             onNavigateLoginForCheckout={onNavigateLoginForCheckout}
+            pendingPayledger={pendingPayledger}
+            senderNumber={senderNumber}
+            onSenderNumberChange={setSenderNumber}
+            submittedTxId={submittedTxId}
+            onSubmittedTxIdChange={setSubmittedTxId}
+            payledgerProofBusy={payledgerProofBusy}
+            payledgerStatusNote={payledgerStatusNote}
+            payledgerTerminalFailed={payledgerTerminalFailed}
+            onPayledgerProofSubmit={handlePayledgerProofSubmit}
+            onCheckPayledgerStatus={() => checkPayledgerOrderStatus(false)}
+            onOpenHostedPopup={() => setHostedPopupOpen(true)}
+            onResetPendingPayledger={handleResetPendingPayledger}
           />
         )}
+
+        <PayledgerHostedModal
+          open={Boolean(checkoutOpen && pendingPayledger && hostedPopupOpen)}
+          authToken={authToken}
+          orderId={pendingPayledger?.orderId}
+          checkoutUrl={pendingPayledger?.checkoutUrl}
+          allowedBaseUrl={payledgerConfig.baseUrl}
+          orderNumber={pendingPayledger?.orderNumber}
+          invoiceRef={pendingPayledger?.invoiceRef}
+          providerCode={pendingPayledger?.providerCode}
+          amountBdt={pendingPayledger?.amountBdt}
+          receivingNumber={pendingPayledger?.receivingNumber}
+          accountHolder={pendingPayledger?.accountHolder}
+          accountType={pendingPayledger?.accountType}
+          statusNote={payledgerStatusNote}
+          checking={payledgerProofBusy}
+          onCheckStatus={() => checkPayledgerOrderStatus(false)}
+          onPaymentVerified={(payload) => {
+            const keys =
+              payload.licenses && payload.licenses.length > 0
+                ? payload.licenses.map((l) => l.readableLicenseId)
+                : payload.licenseKey
+                ? [payload.licenseKey]
+                : [];
+            completePayledgerConfirmation(
+              payload.order.orderNumber,
+              keys,
+              pendingPayledger?.checkoutUrl || payload.order.payledgerCheckoutUrl || null,
+            );
+          }}
+          onClose={() => setHostedPopupOpen(false)}
+        />
 
         {recoveryOpen && (
           <AccountRecoveryModal
             open={recoveryOpen}
-            onClose={() => setRecoveryOpen(false)}
+            onClose={() => {
+              setRecoveryOpen(false);
+              setRecoveryFiles([]);
+            }}
             form={recoveryForm}
             onChange={setRecoveryForm}
+            files={recoveryFiles}
+            onFilesChange={setRecoveryFiles}
             statusMessage={recoveryStatus}
+            submitting={recoveryBusy}
             onSubmit={handleRecoverySubmit}
           />
         )}

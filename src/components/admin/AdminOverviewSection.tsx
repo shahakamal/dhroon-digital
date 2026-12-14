@@ -13,6 +13,7 @@ interface AdminOverviewSectionProps {
   pendingOrdersCount: number;
   pendingRefundsCount: number;
   pendingOrgCount: number;
+  pendingRecoveryCount?: number;
   openTicketsCount: number;
   crashAlertReleasesCount: number;
   unackedAlertsCount: number;
@@ -27,7 +28,7 @@ interface AdminOverviewSectionProps {
   trendMetricMode: 'COMBINED' | 'DAILY';
   onTrendDaysChange: (days: 7 | 14 | 30) => void;
   onTrendMetricModeChange: (mode: 'COMBINED' | 'DAILY') => void;
-  onNavigateTab: (tab: AdminTab) => void;
+  onNavigateTab: (tab: AdminTab, orgSubTab?: 'ORGS' | 'RECOVERY' | 'TICKETS') => void;
 }
 
 export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
@@ -38,6 +39,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   pendingOrdersCount,
   pendingRefundsCount,
   pendingOrgCount,
+  pendingRecoveryCount = 0,
   openTicketsCount,
   crashAlertReleasesCount,
   unackedAlertsCount,
@@ -63,6 +65,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     count: number;
     tone: 'amber' | 'red' | 'slate';
     targetTab: AdminTab;
+    targetOrgSubTab?: 'ORGS' | 'RECOVERY' | 'TICKETS';
     actionLabel: string;
   }> = [
     {
@@ -100,6 +103,16 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       tone: 'red' as const,
       targetTab: 'CATALOG_RELEASES' as const,
       actionLabel: 'Inspect Releases',
+    },
+    {
+      key: 'recovery',
+      title: 'Account Recovery Applications',
+      detail: 'Submitted handwritten account recovery requests awaiting identity verification.',
+      count: pendingRecoveryCount,
+      tone: 'amber' as const,
+      targetTab: 'ORGANIZATIONS' as const,
+      targetOrgSubTab: 'RECOVERY' as const,
+      actionLabel: 'Review Recovery',
     },
     {
       key: 'orgs',
@@ -263,7 +276,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onNavigateTab(item.targetTab)}
+                  onClick={() => onNavigateTab(item.targetTab, item.targetOrgSubTab)}
                   className={ADMIN_UI.btnSecondary}
                 >
                   <span>{item.actionLabel}</span>

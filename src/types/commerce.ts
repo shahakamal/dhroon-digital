@@ -3,9 +3,46 @@ export type UserRole = 'CUSTOMER' | 'ORG_CEO' | 'ORG_ADMIN' | 'ORG_MEMBER' | 'SU
 
 export type BillingType = 'SUBSCRIPTION' | 'LIFETIME';
 export type BillingCycle = 'MONTHLY' | 'ANNUAL' | 'ONCE';
-export type PaymentMethod = 'GATEWAY' | 'DIRECT_MERCHANT' | 'MANUAL_BANK';
+export type PaymentMethod = 'GATEWAY' | 'DIRECT_MERCHANT' | 'MANUAL_BANK' | 'PAYLEDGER';
+export type PayledgerProviderCode = 'BKASH' | 'NAGAD' | 'ROCKET' | 'UPAY' | 'BANK';
+export type PaymentAccountType = 'BANK' | 'MOBILE_BANKING';
 export type OrderStatus = 'PENDING_VERIFICATION' | 'CONFIRMED' | 'FAILED' | 'REFUNDED';
 export type SubscriptionStatus = 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'SUSPENDED' | 'CANCELLED' | 'REFUNDED';
+
+export interface PayledgerPublicStatus {
+  enabled: boolean;
+  webhookConfigured: boolean;
+  baseUrl: string;
+  providers: PayledgerProviderCode[];
+  webhookPath: string;
+}
+
+export interface PayledgerPaymentInstructions {
+  orderId: string;
+  orderNumber: string;
+  invoiceId: string;
+  invoiceRef: string;
+  providerCode: PayledgerProviderCode;
+  amountBdt: number;
+  receivingNumber: string | null;
+  accountHolder: string | null;
+  accountType: string | null;
+  expiresAt: string | null;
+  checkoutUrl?: string | null;
+}
+
+export interface PaymentAccount {
+  id: string;
+  accountType: PaymentAccountType;
+  providerName: string;
+  accountTitle: string;
+  accountNumber: string;
+  branchName?: string;
+  routingNumber?: string;
+  instructions?: string;
+  active: boolean;
+  createdAt: string;
+}
 
 export interface SoftwarePackage {
   id: string;
@@ -34,6 +71,8 @@ export interface SoftwareProduct {
   latestVersion: string;
   minimumSupportedVersion: string;
   imageUrl: string;
+  galleryImages?: string[];
+  youtubeUrl?: string;
   trialEnabled: boolean;
   trialDays: number;
   installerSizeMb: number;
@@ -86,7 +125,23 @@ export interface Order {
   displayTotal?: number;
   displayRateUsed?: number;
   paymentMethod: PaymentMethod;
+  paymentAccountId?: string;
+  paymentAccountLabel?: string;
   bankReference?: string;
+  payledgerInvoiceId?: string;
+  payledgerInvoiceRef?: string;
+  payledgerCheckoutUrl?: string;
+  payledgerProviderCode?: PayledgerProviderCode;
+  payledgerPaymentChannel?: string;
+  payledgerStatus?: string;
+  payledgerAmountMinor?: number;
+  payledgerCurrency?: string;
+  payledgerReceivingNumber?: string | null;
+  payledgerAccountHolder?: string | null;
+  payledgerAccountType?: string | null;
+  payledgerExpiresAt?: string | null;
+  payledgerTxId?: string;
+  payledgerRejectionReason?: string;
   status: OrderStatus;
   idempotencyKey: string;
   createdAt: string;

@@ -5,6 +5,8 @@ import type {
   AdminRole,
   HardwareTolerance,
   KnowledgeArticle,
+  License,
+  SoftwareSubscription,
 } from '../../../src/types';
 import {
   requireAdminPermission,
@@ -15,10 +17,17 @@ import {
   type AuthedRequest,
 } from '../../middleware/auth';
 import {
+  isSmsGatewayConfigured,
+  normalizeMobileNumber,
+  recordSmsDelivery,
+  sendTransactionalSms,
+} from '../../services/mobileOtp';
+import {
   ADMIN_ROLE_DEFAULTS,
   ALL_ADMIN_PERMISSIONS,
   appendAuditLog,
   generateId,
+  generateLicenseCredentials,
   getState,
   hashPassword,
   sanitizeStaffAdmin,
@@ -170,6 +179,180 @@ adminGovernanceRoutes.post(
 );
 
 adminGovernanceRoutes.post(
+  '/api/v1/admin/licenses/bulk',
+  requireAuth,
+  requireAdminPermission('licenses:control'),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const {
+      productId,
+      packageId,
+      quantity,
+      deviceLimit,
+      validityDays,
+      hardwareChangeTolerance,
+      targetEmail,
+      note,
+    } = req.body as {
+      productId?: unknown;
+      packageId?: unknown;
+      quantity?: unknown;
+      deviceLimit?: unknown;
+      validityDays?: unknown;
+      hardwareChangeTolerance?: unknown;
+      targetEmail?: unknown;
+      note?: unknown;
+    };
+
+    const product = state.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Selected software product was not found.' });
+      return;
+    }
+    const pkg =
+      (typeof packageId === 'string' && product.packages.find((pk) => pk.id === packageId)) ||
+      product.packages[0];
+    if (!pkg) {
+      res.status(400).json({ error: 'Selected product has no configured package.' });
+      return;
+    }
+
+    const qty = Math.floor(Number(quantity));
+    if (!Number.isFinite(qty) || qty < 1 || qty > 50) {
+      res.status(400).json({ error: 'Quantity must be between 1 and 50 licenses.' });
+      return;
+    }
+
+    const parsedDeviceLimit =
+      deviceLimit !== undefined && deviceLimit !== ''
+        ? Math.floor(Number(deviceLimit))
+        : pkg.deviceLimit;
+    if (!Number.isFinite(parsedDeviceLimit) || parsedDeviceLimit < 1 || parsedDeviceLimit > 500) {
+      res.status(400).json({ error: 'Device limit must be between 1 and 500.' });
+      return;
+    }
+
+    const parsedValidity =
+      validityDays !== undefined && validityDays !== ''
+        ? Math.floor(Number(validityDays))
+        : pkg.billingType === 'LIFETIME'
+        ? 0
+        : pkg.billingCycle === 'MONTHLY'
+        ? 30
+        : 365;
+    if (!Number.isFinite(parsedValidity) || parsedValidity < 0 || parsedValidity > 3650) {
+      res.status(400).json({ error: 'Validity days must be 0 (lifetime) or 1..3650 days.' });
+      return;
+    }
+
+    const tolerance: HardwareTolerance =
+      hardwareChangeTolerance === 'STRICT' ||
+      hardwareChangeTolerance === 'MODERATE' ||
+      hardwareChangeTolerance === 'FLEXIBLE'
+        ? hardwareChangeTolerance
+        : 'MODERATE';
+
+    let accountId = 'acct_bulk_issued';
+    let organizationId: string | undefined;
+    let assignedToEmail: string | undefined;
+
+    if (typeof targetEmail === 'string' && targetEmail.trim()) {
+      const normalizedEmail = targetEmail.trim().toLowerCase();
+      const targetUser = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+      if (!targetUser) {
+        res.status(404).json({ error: `No registered customer found with email "${targetEmail.trim()}".` });
+        return;
+      }
+      accountId = targetUser.id;
+      organizationId = targetUser.organizationId;
+      assignedToEmail = targetUser.email;
+    }
+
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const isLifetime = parsedValidity === 0;
+    const expiresAt = isLifetime
+      ? undefined
+      : new Date(now.getTime() + parsedValidity * 86400_000).toISOString();
+
+    const code = product.name.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'DHR';
+    const createdLicenses: License[] = [];
+
+    for (let i = 0; i < qty; i++) {
+      const subId = generateId('sub_bulk');
+      const sub: SoftwareSubscription = {
+        id: subId,
+        productId: product.id,
+        productName: product.name,
+        packageId: pkg.id,
+        packageName: `${pkg.name} (Admin Issued)`,
+        accountId,
+        organizationId,
+        billingType: isLifetime ? 'LIFETIME' : 'SUBSCRIPTION',
+        status: 'ACTIVE',
+        autoRenew: false,
+        startedAt: nowIso,
+        expiresAt,
+        updateEntitlementUntil: expiresAt,
+        purchasedSnapshot: {
+          productName: product.name,
+          packageName: pkg.name,
+          billingType: isLifetime ? 'LIFETIME' : 'SUBSCRIPTION',
+          billingCycle: isLifetime ? 'ONCE' : parsedValidity <= 35 ? 'MONTHLY' : 'ANNUAL',
+          priceUsd: 0,
+          deviceLimit: parsedDeviceLimit,
+          userSeatLimit: pkg.userSeatLimit,
+          offlineGraceDays: pkg.offlineGraceDays,
+          features: pkg.features,
+          refundPolicySummary: cleanNote || 'Admin bulk/promo license grant',
+          capturedAt: nowIso,
+        },
+      };
+      state.subscriptions.push(sub);
+
+      const creds = generateLicenseCredentials(code);
+      const lic: License = {
+        id: generateId('lic'),
+        readableLicenseId: creds.readableLicenseId,
+        tokenFingerprint: creds.tokenFingerprint,
+        subscriptionId: subId,
+        productId: product.id,
+        productName: product.name,
+        accountId,
+        organizationId,
+        status: 'ACTIVE',
+        deviceLimit: parsedDeviceLimit,
+        replacementLimitPerQuarter: 3,
+        replacementsUsedThisQuarter: 0,
+        replacementCooldownDays: 7,
+        hardwareChangeTolerance: tolerance,
+        devices: [],
+        lastOnlineValidationAt: nowIso,
+        offlineGraceDays: pkg.offlineGraceDays,
+      };
+      state.licenses.push(lic);
+      createdLicenses.push(lic);
+    }
+
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'BULK_LICENSES_ISSUED',
+      targetType: 'LICENSE',
+      targetId: createdLicenses[0]?.id ?? product.id,
+      summary: `Issued ${createdLicenses.length} bulk license(s) for ${product.name} (${parsedDeviceLimit} PCs, ${
+        isLifetime ? 'Lifetime' : `${parsedValidity}d`
+      })${assignedToEmail ? ` assigned to ${assignedToEmail}` : ''}${cleanNote ? ` — ${cleanNote}` : ''}.`,
+    });
+    saveState(state);
+    res.status(201).json({ licenses: createdLicenses, assignedToEmail });
+  },
+);
+
+adminGovernanceRoutes.post(
   '/api/v1/admin/app-trials/:trialId/control',
   requireAuth,
   requireAdminPermission('licenses:control'),
@@ -243,6 +426,100 @@ adminGovernanceRoutes.post(
   },
 );
 
+// Customer Directory Control (Suspend / Reactivate & Force Sign-Out)
+adminGovernanceRoutes.post(
+  '/api/v1/admin/customers/:userId/status',
+  requireAuth,
+  requireAnyAdminPermission(['orgs:verify', 'support:manage']),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const customer = state.users.find((u) => u.id === req.params.userId);
+    if (!customer) {
+      res.status(404).json({ error: 'Customer account not found.' });
+      return;
+    }
+    const { status, reason } = req.body as { status?: unknown; reason?: unknown };
+    if (status !== 'ACTIVE' && status !== 'SUSPENDED') {
+      res.status(400).json({ error: 'Status must be ACTIVE or SUSPENDED.' });
+      return;
+    }
+    const prevStatus = customer.status ?? 'ACTIVE';
+    const cleanReason =
+      typeof reason === 'string' && reason.trim()
+        ? reason.trim().slice(0, 240)
+        : undefined;
+
+    customer.status = status;
+    let revokedCount = 0;
+    if (status === 'SUSPENDED') {
+      customer.suspendedReason = cleanReason || `Suspended by ${actor.name}`;
+      customer.suspendedAt = new Date().toISOString();
+      const sessions = state.sessionsByUser[customer.id] ?? [];
+      for (const s of sessions) {
+        if (!state.revokedSessionIds.includes(s.id)) {
+          state.revokedSessionIds.push(s.id);
+          revokedCount += 1;
+        }
+      }
+      state.sessionsByUser[customer.id] = [];
+    } else {
+      customer.suspendedReason = undefined;
+      customer.suspendedAt = undefined;
+    }
+
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: status === 'SUSPENDED' ? 'CUSTOMER_ACCOUNT_SUSPENDED' : 'CUSTOMER_ACCOUNT_REACTIVATED',
+      targetType: 'CUSTOMER',
+      targetId: customer.id,
+      summary: `${actor.name} changed ${customer.email} status from ${prevStatus} to ${status}${
+        revokedCount > 0 ? ` and revoked ${revokedCount} active session(s)` : ''
+      }${cleanReason ? `. Reason: ${cleanReason}` : '.'}`,
+    });
+    saveState(state);
+    res.json({ customer: sanitizeUser(customer), revokedSessions: revokedCount });
+  },
+);
+
+adminGovernanceRoutes.post(
+  '/api/v1/admin/customers/:userId/revoke-sessions',
+  requireAuth,
+  requireAnyAdminPermission(['orgs:verify', 'support:manage', 'licenses:control']),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const customer = state.users.find((u) => u.id === req.params.userId);
+    if (!customer) {
+      res.status(404).json({ error: 'Customer account not found.' });
+      return;
+    }
+    const sessions = state.sessionsByUser[customer.id] ?? [];
+    let revokedCount = 0;
+    for (const s of sessions) {
+      if (!state.revokedSessionIds.includes(s.id)) {
+        state.revokedSessionIds.push(s.id);
+        revokedCount += 1;
+      }
+    }
+    state.sessionsByUser[customer.id] = [];
+
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'CUSTOMER_SESSIONS_REVOKED',
+      targetType: 'CUSTOMER',
+      targetId: customer.id,
+      summary: `${actor.name} forced sign-out for ${customer.email} (${revokedCount} session(s) revoked).`,
+    });
+    saveState(state);
+    res.json({ revokedSessions: revokedCount });
+  },
+);
+
 // Organization Verification, CEO Succession & Closure
 adminGovernanceRoutes.post(
   '/api/v1/admin/organizations/:orgId/verify',
@@ -300,6 +577,60 @@ adminGovernanceRoutes.post(
 
     if (decision === 'APPROVED') {
       const prevCeo = org.ceoName;
+      const prevCeoUserId = org.ceoUserId;
+      const newCeoEmail = succ.proposedNewCeoEmail.trim().toLowerCase();
+      const ceoRole = org.roles.find((r) => r.scope === 'ORGANIZATION' || r.name.includes('CEO'));
+      const adminRole = org.roles.find((r) => r.scope === 'BRANCH' || r.name.includes('Admin'));
+
+      // Demote outgoing CEO user and org member record
+      const prevCeoUser = state.users.find((u) => u.id === prevCeoUserId && u.organizationId === org.id);
+      if (prevCeoUser && prevCeoUser.email.toLowerCase() !== newCeoEmail) {
+        prevCeoUser.role = 'ORG_ADMIN';
+      }
+      const fallbackRole = adminRole ?? org.roles.find((r) => r.id !== ceoRole?.id);
+      const prevCeoMember = org.members.find((m) => m.userId === prevCeoUserId || m.roleId === ceoRole?.id);
+      if (prevCeoMember && prevCeoMember.email.toLowerCase() !== newCeoEmail && fallbackRole) {
+        prevCeoMember.roleId = fallbackRole.id;
+        prevCeoMember.roleName = fallbackRole.name;
+        prevCeoMember.scope = fallbackRole.scope;
+      }
+
+      // Promote incoming CEO user and org member record if present, clearing outgoing CEO ownership
+      const newCeoUser = state.users.find((u) => u.email.toLowerCase() === newCeoEmail);
+      const matchingMember = org.members.find(
+        (m) => (newCeoUser && m.userId === newCeoUser.id) || m.email.toLowerCase() === newCeoEmail,
+      );
+      if (newCeoUser) {
+        org.ceoUserId = newCeoUser.id;
+        newCeoUser.accountType = 'ORGANIZATION';
+        newCeoUser.organizationId = org.id;
+        newCeoUser.role = 'ORG_CEO';
+      } else {
+        org.ceoUserId = matchingMember?.userId ?? '';
+      }
+      if (matchingMember && ceoRole) {
+        if (newCeoUser) matchingMember.userId = newCeoUser.id;
+        matchingMember.roleId = ceoRole.id;
+        matchingMember.roleName = ceoRole.name;
+        matchingMember.scope = ceoRole.scope;
+        matchingMember.status = 'ACTIVE';
+      } else if (newCeoUser && ceoRole) {
+        org.members.push({
+          id: generateId('mem'),
+          userId: newCeoUser.id,
+          fullName: succ.proposedNewCeoName,
+          email: newCeoEmail,
+          mobile: newCeoUser.mobile,
+          roleId: ceoRole.id,
+          roleName: ceoRole.name,
+          scope: ceoRole.scope,
+          branchId: org.branches[0]?.id,
+          status: 'ACTIVE',
+          invitedAt: new Date().toISOString(),
+          activatedAt: new Date().toISOString(),
+        });
+      }
+
       org.ceoName = succ.proposedNewCeoName;
       org.contactEmail = succ.proposedNewCeoEmail;
       appendAuditLog(state, {
@@ -395,10 +726,18 @@ adminGovernanceRoutes.post(
         ? adminRole
         : 'SUPPORT_AGENT';
 
-    const assignedPermissions: AdminPermission[] =
-      Array.isArray(permissions) && permissions.length > 0
-        ? permissions.filter((p): p is AdminPermission => ALL_ADMIN_PERMISSIONS.includes(p))
-        : [...ADMIN_ROLE_DEFAULTS[validRole]];
+    let assignedPermissions: AdminPermission[];
+    if (Array.isArray(permissions)) {
+      assignedPermissions = Array.from(
+        new Set(permissions.filter((p): p is AdminPermission => ALL_ADMIN_PERMISSIONS.includes(p))),
+      );
+      if (assignedPermissions.length === 0) {
+        res.status(400).json({ error: 'Select at least one permission for the staff admin.' });
+        return;
+      }
+    } else {
+      assignedPermissions = [...ADMIN_ROLE_DEFAULTS[validRole]];
+    }
 
     const newAdmin: StoredStaffAdmin = {
       id: generateId('adm'),
@@ -456,7 +795,14 @@ adminGovernanceRoutes.patch(
       }
     }
     if (Array.isArray(permissions)) {
-      staff.permissions = permissions.filter((p): p is AdminPermission => ALL_ADMIN_PERMISSIONS.includes(p));
+      const nextPerms = Array.from(
+        new Set(permissions.filter((p): p is AdminPermission => ALL_ADMIN_PERMISSIONS.includes(p))),
+      );
+      if (nextPerms.length === 0) {
+        res.status(400).json({ error: 'Staff admin must retain at least one permission.' });
+        return;
+      }
+      staff.permissions = nextPerms;
     }
     appendAuditLog(state, {
       actorId: actor.id,
@@ -511,16 +857,66 @@ adminGovernanceRoutes.patch(
   (req: AuthedRequest, res) => {
     const state = getState();
     const actor = resolveAdminActor(req)!;
-    const { enabled, tone, message } = req.body as {
+    const { enabled, tone, message, startsAt, endsAt, linkLabel, linkUrl } = req.body as {
       enabled?: boolean;
       tone?: 'INFO' | 'WARNING' | 'CRITICAL';
       message?: string;
+      startsAt?: string;
+      endsAt?: string;
+      linkLabel?: string;
+      linkUrl?: string;
     };
+
+    const parseOptionalDate = (raw: unknown, fieldName: string): string | undefined | null => {
+      if (raw === undefined) return undefined;
+      if (typeof raw !== 'string' || !raw.trim()) return undefined;
+      const ms = Date.parse(raw.trim());
+      if (Number.isNaN(ms)) {
+        res.status(400).json({ error: `Invalid ${fieldName} timestamp.` });
+        return null;
+      }
+      return new Date(ms).toISOString();
+    };
+
+    const nextStartsAt = parseOptionalDate(startsAt, 'startsAt');
+    if (nextStartsAt === null) return;
+    const nextEndsAt = parseOptionalDate(endsAt, 'endsAt');
+    if (nextEndsAt === null) return;
+
+    const effectiveStartsAt = startsAt !== undefined ? nextStartsAt : state.publicBanner.startsAt;
+    const effectiveEndsAt = endsAt !== undefined ? nextEndsAt : state.publicBanner.endsAt;
+    if (effectiveStartsAt && effectiveEndsAt && Date.parse(effectiveEndsAt) <= Date.parse(effectiveStartsAt)) {
+      res.status(400).json({ error: 'Banner end date/time must be after start date/time.' });
+      return;
+    }
+
+    let effectiveLinkUrl = state.publicBanner.linkUrl;
+    if (linkUrl !== undefined) {
+      const trimmedUrl = typeof linkUrl === 'string' ? linkUrl.trim() : '';
+      if (!trimmedUrl) {
+        effectiveLinkUrl = undefined;
+      } else if (/^(https:\/\/|#[a-z0-9_-]+$)/i.test(trimmedUrl)) {
+        effectiveLinkUrl = trimmedUrl.slice(0, 300);
+      } else {
+        res.status(400).json({ error: 'Banner CTA link must use https:// or an internal #anchor.' });
+        return;
+      }
+    }
+
+    const effectiveLinkLabel =
+      linkLabel !== undefined
+        ? (typeof linkLabel === 'string' && linkLabel.trim() ? linkLabel.trim().slice(0, 60) : undefined)
+        : state.publicBanner.linkLabel;
+
     const nextTone = tone && ['INFO', 'WARNING', 'CRITICAL'].includes(tone) ? tone : state.publicBanner.tone;
     state.publicBanner = {
       enabled: enabled !== undefined ? Boolean(enabled) : state.publicBanner.enabled,
       tone: nextTone,
       message: message !== undefined ? message.trim().slice(0, 280) : state.publicBanner.message,
+      startsAt: effectiveStartsAt,
+      endsAt: effectiveEndsAt,
+      linkLabel: effectiveLinkUrl ? effectiveLinkLabel : undefined,
+      linkUrl: effectiveLinkUrl,
       updatedAt: new Date().toISOString(),
     };
     appendAuditLog(state, {
@@ -534,6 +930,87 @@ adminGovernanceRoutes.patch(
     });
     saveState(state);
     res.json({ publicBanner: state.publicBanner });
+  },
+);
+
+adminGovernanceRoutes.post(
+  '/api/v1/admin/sms/test',
+  requireAuth,
+  requireAdminPermission('system:settings'),
+  async (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const { recipient, message } = req.body as { recipient?: unknown; message?: unknown };
+    const normalizedRecipient = normalizeMobileNumber(recipient);
+    if (!normalizedRecipient) {
+      res.status(400).json({ error: 'Enter a valid E.164 recipient mobile number (e.g. +88017XXXXXXXX).' });
+      return;
+    }
+    const cleanMessage = typeof message === 'string' ? message.trim() : '';
+    if (!cleanMessage || cleanMessage.length > 160) {
+      res.status(400).json({ error: 'Test SMS message must be between 1 and 160 characters.' });
+      return;
+    }
+
+    const gatewayReady = isSmsGatewayConfigured();
+    if (!gatewayReady) {
+      const log = recordSmsDelivery({
+        recipient: normalizedRecipient,
+        purpose: 'ADMIN_TEST',
+        deliveryMode: 'SANDBOX_PREVIEW',
+        status: 'SENT',
+        summary: `Admin test SMS simulated by ${actor.name} (gateway not configured): "${cleanMessage.slice(0, 80)}"`,
+      });
+      appendAuditLog(state, {
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.adminRole,
+        action: 'ADMIN_TEST_SMS_SIMULATED',
+        targetType: 'SYSTEM',
+        targetId: log.id,
+        summary: `Simulated test SMS to ${log.maskedRecipient} (SMS gateway env vars not configured).`,
+      });
+      saveState(state);
+      res.json({ deliveryMode: 'SANDBOX_PREVIEW', log, gatewayConfigured: false });
+      return;
+    }
+
+    try {
+      const result = await sendTransactionalSms({
+        recipient: normalizedRecipient,
+        message: cleanMessage,
+        priority: 1,
+      });
+      const log = recordSmsDelivery({
+        recipient: normalizedRecipient,
+        purpose: 'ADMIN_TEST',
+        deliveryMode: 'SMS_GATEWAY',
+        status: 'SENT',
+        messageId: result.messageId,
+        summary: `Admin test SMS queued by ${actor.name} via configured gateway.`,
+      });
+      appendAuditLog(state, {
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.adminRole,
+        action: 'ADMIN_TEST_SMS_SENT',
+        targetType: 'SYSTEM',
+        targetId: log.id,
+        summary: `Dispatched live test SMS to ${log.maskedRecipient}.`,
+      });
+      saveState(state);
+      res.json({ deliveryMode: 'SMS_GATEWAY', log, gatewayConfigured: true });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'SMS gateway error.';
+      const log = recordSmsDelivery({
+        recipient: normalizedRecipient,
+        purpose: 'ADMIN_TEST',
+        deliveryMode: 'SMS_GATEWAY',
+        status: 'FAILED',
+        summary: `Admin test SMS failed: ${errMsg}`,
+      });
+      res.status(502).json({ error: errMsg, log });
+    }
   },
 );
 
@@ -742,6 +1219,7 @@ adminGovernanceRoutes.get(
       products: state.products,
       releases: state.releases,
       coupons: state.coupons,
+      paymentAccounts: state.paymentAccounts,
       knowledgeBase: state.knowledgeBase,
       users: state.users.map(sanitizeUser),
       staffAdmins: state.staffAdmins.map(sanitizeStaffAdmin),
@@ -749,10 +1227,12 @@ adminGovernanceRoutes.get(
       orders: state.orders,
       subscriptions: state.subscriptions,
       licenses: state.licenses,
+      deviceTrials: state.deviceTrials,
       refundRequests: state.refundRequests,
       supportTickets: state.supportTickets,
       recoveryRequests: state.recoveryRequests,
       securityAlerts: state.securityAlerts,
+      smsDeliveryLogs: state.smsDeliveryLogs ?? [],
       auditLogs: state.auditLogs,
     };
 
@@ -783,8 +1263,10 @@ adminGovernanceRoutes.patch(
       state.backupConfig.autoScheduleEnabled = Boolean(autoScheduleEnabled);
     }
     if (intervalHours !== undefined) {
-      const hrs = Math.max(1, Math.min(720, Math.floor(Number(intervalHours))));
-      state.backupConfig.intervalHours = hrs;
+      const parsedHours = Number(intervalHours);
+      if (Number.isFinite(parsedHours)) {
+        state.backupConfig.intervalHours = Math.max(1, Math.min(720, Math.floor(parsedHours)));
+      }
     }
     appendAuditLog(state, {
       actorId: actor.id,

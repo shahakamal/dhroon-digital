@@ -1,9 +1,13 @@
-import React from 'react';
-import { BookOpen } from 'lucide-react';
-import type { KnowledgeArticle, PublicUser, SupportTicket, UserSessionRecord } from '../../types';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, CheckCircle2, Smartphone } from 'lucide-react';
+import { apiRequest } from '../../api/client';
+import type { KnowledgeArticle, PublicUser, SoftwareProduct, SupportTicket, UserSessionRecord } from '../../types';
+import { InternationalPhoneInput } from '../common/InternationalPhoneInput';
 
 interface SecuritySupportTabProps {
+  authToken: string;
   user: PublicUser;
+  products: SoftwareProduct[];
   sessions: UserSessionRecord[];
   tickets: SupportTicket[];
   knowledgeBase: KnowledgeArticle[];
@@ -30,10 +34,13 @@ interface SecuritySupportTabProps {
   onTerminateSession: (sessionId: string) => void;
   onUpdateNotifPref: (key: keyof PublicUser['notificationPreferences'], value: boolean) => void;
   onCreateTicket: (e: React.FormEvent) => void;
+  onMobileVerified: (updatedUser: PublicUser) => void;
 }
 
 export const SecuritySupportTab: React.FC<SecuritySupportTabProps> = ({
+  authToken,
   user,
+  products,
   sessions,
   tickets,
   knowledgeBase,
@@ -46,7 +53,86 @@ export const SecuritySupportTab: React.FC<SecuritySupportTabProps> = ({
   onTerminateSession,
   onUpdateNotifPref,
   onCreateTicket,
+  onMobileVerified,
 }) => {
+  const [mobileInput, setMobileInput] = useState(user.mobile || '');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [previewCode, setPreviewCode] = useState<string | null>(null);
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpMsg, setOtpMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    setMobileInput(user.mobile || '');
+  }, [user.mobile]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [cooldown]);
+
+  const handleSendPortalOtp = async () => {
+    setOtpMsg(null);
+    if (!mobileInput.trim()) {
+      setOtpMsg({ type: 'error', text: 'Enter a valid mobile number first.' });
+      return;
+    }
+    setOtpBusy(true);
+    try {
+      const res = await apiRequest<{
+        normalizedMobile: string;
+        maskedMobile: string;
+        resendCooldownSeconds: number;
+        deliveryMode: 'SMS_GATEWAY' | 'SANDBOX_PREVIEW';
+        previewCode?: string;
+      }>('/api/v1/auth/mobile-otp/send', {
+        method: 'POST',
+        body: { mobile: mobileInput, purpose: 'PORTAL_VERIFY' },
+      });
+      setMobileInput(res.normalizedMobile);
+      setOtpSent(true);
+      setCooldown(res.resendCooldownSeconds || 30);
+      setPreviewCode(res.deliveryMode === 'SANDBOX_PREVIEW' && res.previewCode ? res.previewCode : null);
+      setOtpMsg({
+        type: 'success',
+        text:
+          res.deliveryMode === 'SMS_GATEWAY'
+            ? `6-digit SMS code sent to ${res.maskedMobile}.`
+            : `Verification code generated for ${res.maskedMobile}.`,
+      });
+    } catch (err) {
+      setOtpMsg({ type: 'error', text: err instanceof Error ? err.message : 'Failed to send code.' });
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyPortalOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOtpMsg(null);
+    setOtpBusy(true);
+    try {
+      const res = await apiRequest<{ user: PublicUser }>('/api/v1/portal/mobile/verify', {
+        method: 'POST',
+        token: authToken,
+        body: { mobile: mobileInput, code: otpCode.trim() },
+      });
+      setOtpSent(false);
+      setOtpCode('');
+      setPreviewCode(null);
+      setOtpMsg({ type: 'success', text: 'Mobile number verified and saved.' });
+      onMobileVerified(res.user);
+    } catch (err) {
+      setOtpMsg({ type: 'error', text: err instanceof Error ? err.message : 'Verification failed.' });
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
   const articles = knowledgeBase.filter((kb) => {
     if (kbCategory !== 'ALL' && kb.category !== kbCategory) return false;
     if (kbQuery.trim()) {
@@ -63,6 +149,94 @@ export const SecuritySupportTab: React.FC<SecuritySupportTabProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       <div className="lg:col-span-5 space-y-6">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-[#1E40AF]" />
+              <h2 className="text-sm font-semibold text-[#0F172A]">Mobile Verification</h2>
+            </div>
+            {user.mobileVerified ? (
+              <span className="inline-flex items-center gap-1 font-medium text-[#16A34A]">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Verified</span>
+              </span>
+            ) : (
+              <span className="font-medium text-[#D97706]">Not Verified</span>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <InternationalPhoneInput
+              compact
+              value={mobileInput}
+              onChange={(next) => {
+                setMobileInput(next);
+                setOtpSent(false);
+                setOtpCode('');
+                setPreviewCode(null);
+              }}
+            />
+            <button
+              type="button"
+              disabled={otpBusy || cooldown > 0}
+              onClick={handleSendPortalOtp}
+              className="h-9 px-3 font-medium text-white bg-[#0F172A] rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {otpBusy ? 'Sending...' : cooldown > 0 ? `${cooldown}s` : 'Send Code'}
+            </button>
+          </div>
+
+          {otpSent && (
+            <form onSubmit={handleVerifyPortalOtp} className="space-y-2 pt-1">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit code"
+                  className="flex-1 h-9 px-3 border border-[#CBD5E1] rounded-lg font-mono tracking-widest text-center tabular-nums"
+                />
+                <button
+                  type="submit"
+                  disabled={otpBusy || otpCode.length !== 6}
+                  className="h-9 px-3.5 font-medium text-white bg-[#1E40AF] rounded-lg hover:bg-[#1E3A8A] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Verify
+                </button>
+              </div>
+              {previewCode && (
+                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-[#1E40AF] flex items-center justify-between gap-2">
+                  <span>
+                    Preview code: <strong className="font-mono">{previewCode}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOtpCode(previewCode)}
+                    className="underline font-medium cursor-pointer"
+                  >
+                    Fill
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
+
+          {otpMsg && (
+            <div
+              className={`p-2.5 rounded-lg border ${
+                otpMsg.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-[#DC2626]'
+              }`}
+            >
+              {otpMsg.text}
+            </div>
+          )}
+        </div>
+
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-3">
           <h2 className="text-sm font-semibold text-[#0F172A]">Active Sessions</h2>
           <div className="divide-y divide-[#E2E8F0] text-xs">
@@ -123,9 +297,11 @@ export const SecuritySupportTab: React.FC<SecuritySupportTabProps> = ({
               onChange={(e) => onTicketFormChange((p) => ({ ...p, productName: e.target.value }))}
               className="px-2.5 py-2 border border-[#CBD5E1] rounded-lg bg-white"
             >
-              <option value="Vektor Ledger Pro">Vektor Ledger Pro</option>
-              <option value="Vektor StructCAD">Vektor StructCAD</option>
-              <option value="Vektor ClinicOps">Vektor ClinicOps</option>
+              {products.map((prod) => (
+                <option key={prod.id} value={prod.name}>
+                  {prod.name}
+                </option>
+              ))}
               <option value="Platform Account">Platform Account</option>
             </select>
             <input

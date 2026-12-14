@@ -38,6 +38,17 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     res.status(401).json({ error: 'Session has been signed out or revoked.' });
     return;
   }
+  if (payload.role !== 'SUPER_ADMIN') {
+    const user = state.users.find((u) => u.id === payload.userId);
+    if (!user || user.status === 'SUSPENDED') {
+      res.status(403).json({
+        error: user?.suspendedReason
+          ? `Account suspended: ${user.suspendedReason}`
+          : 'This account has been suspended by an administrator.',
+      });
+      return;
+    }
+  }
   req.auth = payload;
   next();
 }

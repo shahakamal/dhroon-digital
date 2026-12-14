@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import type {
   DiscountCoupon,
+  PaymentAccount,
+  PaymentAccountType,
   ReleaseStage,
   SoftwarePackage,
   SoftwareProduct,
@@ -29,14 +31,217 @@ import {
   resolveSafeUploadSessionDir,
   sanitizeInstallerFilename,
 } from '../../utils/installers';
+import {
+  detectImageExtensionAndMime,
+  extractLocalMediaFilename,
+  isValidProductImageReference,
+  MAX_GALLERY_IMAGES_PER_PRODUCT,
+  MAX_MEDIA_BYTES,
+  MEDIA_DIR,
+  normalizeYoutubeWatchUrl,
+  resolveSafeMediaPath,
+} from '../../utils/media';
 
 const ARTWORK_CHOICES = [
   '/src/assets/images/product_ledger_desktop_1795764161244.jpg',
   '/src/assets/images/product_cad_studio_1795764161392.jpg',
   '/src/assets/images/product_clinic_ops_1795764160941.jpg',
+  '/src/assets/images/product_dhroon_pos_1797077138772.jpg',
 ];
 
 export const adminCatalogRoutes = Router();
+
+function unlinkInstallerIfUnreferenced(
+  state: ReturnType<typeof getState>,
+  storedName?: string,
+): void {
+  if (!storedName) return;
+  const stillReferenced =
+    state.products.some((p) => p.installerStoredName === storedName) ||
+    state.releases.some((r) => r.installerStoredName === storedName);
+  if (stillReferenced) return;
+  const filePath = resolveSafeInstallerPath(storedName);
+  if (filePath && fs.existsSync(filePath)) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      // Ignore cleanup failure
+    }
+  }
+}
+
+function unlinkMediaIfUnreferenced(
+  state: ReturnType<typeof getState>,
+  mediaUrl?: string,
+): void {
+  if (!mediaUrl) return;
+  const localName = extractLocalMediaFilename(mediaUrl);
+  if (!localName) return;
+  const canonicalUrl = `/api/v1/public/media/${localName}`;
+  const stillReferenced = state.products.some(
+    (p) =>
+      p.imageUrl === canonicalUrl ||
+      (Array.isArray(p.galleryImages) && p.galleryImages.includes(canonicalUrl)),
+  );
+  if (stillReferenced) return;
+  const filePath = resolveSafeMediaPath(localName);
+  if (filePath && fs.existsSync(filePath)) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      // Ignore cleanup failure
+    }
+  }
+}
+
+// Bank & Mobile Banking Payment Accounts (shown at checkout on dhroon.digital)
+adminCatalogRoutes.post(
+  '/api/v1/admin/payment-accounts',
+  requireAuth,
+  requireAnyAdminPermission(['orders:verify', 'system:settings']),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const {
+      accountType,
+      providerName,
+      accountTitle,
+      accountNumber,
+      branchName,
+      routingNumber,
+      instructions,
+    } = req.body as {
+      accountType?: unknown;
+      providerName?: unknown;
+      accountTitle?: unknown;
+      accountNumber?: unknown;
+      branchName?: unknown;
+      routingNumber?: unknown;
+      instructions?: unknown;
+    };
+
+    const resolvedType: PaymentAccountType =
+      accountType === 'MOBILE_BANKING' ? 'MOBILE_BANKING' : 'BANK';
+    const provider = typeof providerName === 'string' ? providerName.trim().slice(0, 80) : '';
+    const title = typeof accountTitle === 'string' ? accountTitle.trim().slice(0, 80) : '';
+    const number = typeof accountNumber === 'string' ? accountNumber.trim().slice(0, 64) : '';
+    if (provider.length < 2 || title.length < 2 || number.length < 4) {
+      res.status(400).json({
+        error: 'Provider/Bank name, Account title, and Account number (min 4 chars) are required.',
+      });
+      return;
+    }
+
+    const account: PaymentAccount = {
+      id: generateId('payacct'),
+      accountType: resolvedType,
+      providerName: provider,
+      accountTitle: title,
+      accountNumber: number,
+      branchName: typeof branchName === 'string' && branchName.trim() ? branchName.trim().slice(0, 80) : undefined,
+      routingNumber:
+        typeof routingNumber === 'string' && routingNumber.trim() ? routingNumber.trim().slice(0, 40) : undefined,
+      instructions:
+        typeof instructions === 'string' && instructions.trim() ? instructions.trim().slice(0, 240) : undefined,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    state.paymentAccounts.unshift(account);
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'PAYMENT_ACCOUNT_CREATED',
+      targetType: 'PAYMENT_ACCOUNT',
+      targetId: account.id,
+      summary: `Added ${account.accountType} payment account: ${account.providerName} (${account.accountNumber}).`,
+    });
+    saveState(state);
+    res.status(201).json({ paymentAccount: account });
+  },
+);
+
+adminCatalogRoutes.patch(
+  '/api/v1/admin/payment-accounts/:accountId',
+  requireAuth,
+  requireAnyAdminPermission(['orders:verify', 'system:settings']),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const account = state.paymentAccounts.find((a) => a.id === req.params.accountId);
+    if (!account) {
+      res.status(404).json({ error: 'Payment account not found.' });
+      return;
+    }
+    const { active, providerName, accountTitle, accountNumber, branchName, routingNumber, instructions } =
+      req.body as {
+        active?: boolean;
+        providerName?: string;
+        accountTitle?: string;
+        accountNumber?: string;
+        branchName?: string;
+        routingNumber?: string;
+        instructions?: string;
+      };
+    if (active !== undefined) account.active = Boolean(active);
+    if (typeof providerName === 'string' && providerName.trim().length >= 2) {
+      account.providerName = providerName.trim().slice(0, 80);
+    }
+    if (typeof accountTitle === 'string' && accountTitle.trim().length >= 2) {
+      account.accountTitle = accountTitle.trim().slice(0, 80);
+    }
+    if (typeof accountNumber === 'string' && accountNumber.trim().length >= 4) {
+      account.accountNumber = accountNumber.trim().slice(0, 64);
+    }
+    if (branchName !== undefined) {
+      account.branchName = branchName.trim() ? branchName.trim().slice(0, 80) : undefined;
+    }
+    if (routingNumber !== undefined) {
+      account.routingNumber = routingNumber.trim() ? routingNumber.trim().slice(0, 40) : undefined;
+    }
+    if (instructions !== undefined) {
+      account.instructions = instructions.trim() ? instructions.trim().slice(0, 240) : undefined;
+    }
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: account.active ? 'PAYMENT_ACCOUNT_ACTIVATED' : 'PAYMENT_ACCOUNT_PAUSED',
+      targetType: 'PAYMENT_ACCOUNT',
+      targetId: account.id,
+      summary: `Updated payment account ${account.providerName} (${account.accountNumber}) — active=${account.active}.`,
+    });
+    saveState(state);
+    res.json({ paymentAccount: account });
+  },
+);
+
+adminCatalogRoutes.delete(
+  '/api/v1/admin/payment-accounts/:accountId',
+  requireAuth,
+  requireAnyAdminPermission(['orders:verify', 'system:settings']),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const idx = state.paymentAccounts.findIndex((a) => a.id === req.params.accountId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Payment account not found.' });
+      return;
+    }
+    const [removed] = state.paymentAccounts.splice(idx, 1);
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'PAYMENT_ACCOUNT_DELETED',
+      targetType: 'PAYMENT_ACCOUNT',
+      targetId: removed.id,
+      summary: `Removed payment account ${removed.providerName} (${removed.accountNumber}).`,
+    });
+    saveState(state);
+    res.json({ deleted: true });
+  },
+);
 
 // Coupons & Tax/VAT Configuration
 adminCatalogRoutes.post(
@@ -267,6 +472,48 @@ adminCatalogRoutes.patch(
   },
 );
 
+adminCatalogRoutes.delete(
+  '/api/v1/admin/packages/:packageId',
+  requireAuth,
+  requireAdminPermission('catalog:manage'),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    let parentProduct: SoftwareProduct | undefined;
+    let pkgIndex = -1;
+    for (const p of state.products) {
+      const idx = p.packages.findIndex((pk) => pk.id === req.params.packageId);
+      if (idx !== -1) {
+        parentProduct = p;
+        pkgIndex = idx;
+        break;
+      }
+    }
+    if (!parentProduct || pkgIndex === -1) {
+      res.status(404).json({ error: 'Package not found.' });
+      return;
+    }
+    if (parentProduct.packages.length <= 1) {
+      res.status(400).json({
+        error: 'Each software product must keep at least 1 pricing package. Delete the app instead if removing it completely.',
+      });
+      return;
+    }
+    const [removed] = parentProduct.packages.splice(pkgIndex, 1);
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'PACKAGE_DELETED',
+      targetType: 'PACKAGE',
+      targetId: removed.id,
+      summary: `Deleted package ${removed.name} from ${parentProduct.name}.`,
+    });
+    saveState(state);
+    res.json({ deleted: true, packageId: removed.id });
+  },
+);
+
 adminCatalogRoutes.post(
   '/api/v1/admin/products',
   requireAuth,
@@ -283,6 +530,7 @@ adminCatalogRoutes.post(
       trialEnabled,
       trialDays,
       artworkIndex,
+      youtubeUrl,
       initialPackage,
     } = req.body as {
       name?: string;
@@ -293,6 +541,7 @@ adminCatalogRoutes.post(
       trialEnabled?: boolean;
       trialDays?: number;
       artworkIndex?: number;
+      youtubeUrl?: string;
       initialPackage?: {
         name?: string;
         targetAudience?: string;
@@ -309,24 +558,62 @@ adminCatalogRoutes.post(
       res.status(400).json({ error: 'Product name, category, tagline, and initial package name are required.' });
       return;
     }
-    const slug = name
+
+    let normalizedYoutube: string | undefined;
+    if (typeof youtubeUrl === 'string' && youtubeUrl.trim()) {
+      const parsedYt = normalizeYoutubeWatchUrl(youtubeUrl);
+      if (!parsedYt) {
+        res.status(400).json({
+          error: 'Invalid YouTube link. Please provide a valid youtube.com or youtu.be video link.',
+        });
+        return;
+      }
+      normalizedYoutube = parsedYt;
+    }
+
+    const productId = generateId('prod');
+    const rawSlug = name
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
+    const slug = rawSlug || `app-${productId.slice(-6)}`;
     if (state.products.some((p) => p.slug === slug)) {
       res.status(409).json({ error: 'A software product with a similar name already exists.' });
       return;
     }
-
-    const productId = generateId('prod');
     const ver = latestVersion?.trim() || '1.0.0';
-    const cycle = initialPackage.billingCycle || 'ANNUAL';
+    const rawCycle = initialPackage.billingCycle ?? 'ANNUAL';
+    if (!['MONTHLY', 'ANNUAL', 'ONCE'].includes(rawCycle)) {
+      res.status(400).json({ error: 'Billing cycle must be MONTHLY, ANNUAL, or ONCE.' });
+      return;
+    }
+    const cycle = rawCycle as 'MONTHLY' | 'ANNUAL' | 'ONCE';
     const billingType = cycle === 'ONCE' ? 'LIFETIME' : 'SUBSCRIPTION';
-    const priceUsd = Math.max(1, Number(initialPackage.priceUsd ?? 99));
-    const deviceLimit = Math.max(1, Number(initialPackage.deviceLimit ?? 2));
-    const offlineGraceDays = Math.max(0, Number(initialPackage.offlineGraceDays ?? 14));
-    const artIdx = Math.abs(Number(artworkIndex ?? state.products.length)) % ARTWORK_CHOICES.length;
+    const rawPrice = Number(initialPackage.priceUsd ?? 99);
+    const rawLimit = Number(initialPackage.deviceLimit ?? 2);
+    const rawGrace = Number(initialPackage.offlineGraceDays ?? 14);
+    const rawSeatLimit = Number(initialPackage.userSeatLimit ?? 1);
+    const rawTrialDays = Number(trialDays ?? 14);
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0 || rawPrice > 1_000_000) {
+      res.status(400).json({ error: 'Initial package price must be greater than 0.' });
+      return;
+    }
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 10_000) {
+      res.status(400).json({ error: 'Device limit must be a positive integer.' });
+      return;
+    }
+    if (!Number.isInteger(rawGrace) || rawGrace < 0 || rawGrace > 3650) {
+      res.status(400).json({ error: 'Offline grace days must be between 0 and 3650.' });
+      return;
+    }
+    const priceUsd = Math.round(rawPrice * 100) / 100;
+    const deviceLimit = rawLimit;
+    const offlineGraceDays = rawGrace;
+    const userSeatLimit = Number.isFinite(rawSeatLimit) ? Math.max(1, Math.floor(rawSeatLimit)) : 1;
+    const parsedTrialDays = Number.isFinite(rawTrialDays) ? Math.max(1, Math.min(365, Math.floor(rawTrialDays))) : 14;
+    const rawArtIdx = Number(artworkIndex ?? state.products.length);
+    const artIdx = (Number.isFinite(rawArtIdx) ? Math.abs(Math.floor(rawArtIdx)) : 0) % ARTWORK_CHOICES.length;
 
     const firstPkg: SoftwarePackage = {
       id: generateId('pkg'),
@@ -337,7 +624,7 @@ adminCatalogRoutes.post(
       billingCycle: cycle,
       priceUsd,
       deviceLimit,
-      userSeatLimit: Math.max(1, Number(initialPackage.userSeatLimit ?? 1)),
+      userSeatLimit,
       validationIntervalDays: 14,
       offlineGraceDays,
       lifetimeFreeUpdateMonths: billingType === 'LIFETIME' ? 12 : undefined,
@@ -358,11 +645,13 @@ adminCatalogRoutes.post(
       latestVersion: ver,
       minimumSupportedVersion: ver,
       imageUrl: ARTWORK_CHOICES[artIdx],
+      galleryImages: [],
+      youtubeUrl: normalizedYoutube,
       trialEnabled: Boolean(trialEnabled),
-      trialDays: Boolean(trialEnabled) ? Math.max(1, Number(trialDays ?? 14)) : 0,
+      trialDays: Boolean(trialEnabled) ? parsedTrialDays : 0,
       installerSizeMb: 96,
       installerSha256: crypto.createHash('sha256').update(`${productId}:${ver}`).digest('hex'),
-      installerPublisherCert: 'CN=Vektor Desktop Systems Ltd, O=Vektor Systems, SHA256-EV',
+      installerPublisherCert: 'CN=Dhroon Digital Systems Ltd, O=Dhroon Digital, SHA256-EV',
       packages: [firstPkg],
     };
 
@@ -393,20 +682,115 @@ adminCatalogRoutes.patch(
       res.status(404).json({ error: 'Software product not found.' });
       return;
     }
-    const { trialEnabled, trialDays, tagline, latestVersion, minimumSupportedVersion } = req.body as {
+    const {
+      trialEnabled,
+      trialDays,
+      tagline,
+      description,
+      latestVersion,
+      minimumSupportedVersion,
+      youtubeUrl,
+      imageUrl,
+      galleryImages,
+    } = req.body as {
       trialEnabled?: boolean;
       trialDays?: number;
       tagline?: string;
+      description?: string;
       latestVersion?: string;
       minimumSupportedVersion?: string;
+      youtubeUrl?: string | null;
+      imageUrl?: string;
+      galleryImages?: string[];
     };
+
+    if (youtubeUrl !== undefined) {
+      if (youtubeUrl === null || (typeof youtubeUrl === 'string' && !youtubeUrl.trim())) {
+        delete product.youtubeUrl;
+      } else {
+        const normalizedYt = normalizeYoutubeWatchUrl(youtubeUrl);
+        if (!normalizedYt) {
+          res.status(400).json({
+            error: 'Invalid YouTube link. Please enter a valid youtube.com or youtu.be video link.',
+          });
+          return;
+        }
+        product.youtubeUrl = normalizedYt;
+      }
+    }
+
+    const removedMediaUrls: string[] = [];
+    if (imageUrl !== undefined) {
+      const validCover = isValidProductImageReference(imageUrl);
+      if (!validCover) {
+        res.status(400).json({ error: 'Invalid cover image URL. Only HTTPS or uploaded media URLs are supported.' });
+        return;
+      }
+      if (product.imageUrl !== validCover) {
+        const prevCover = product.imageUrl;
+        product.imageUrl = validCover;
+        if (galleryImages === undefined) {
+          const withoutNewCover = (product.galleryImages ?? []).filter((u) => u !== validCover);
+          if (
+            prevCover &&
+            isValidProductImageReference(prevCover) &&
+            !withoutNewCover.includes(prevCover) &&
+            withoutNewCover.length < MAX_GALLERY_IMAGES_PER_PRODUCT
+          ) {
+            product.galleryImages = [prevCover, ...withoutNewCover];
+          } else {
+            product.galleryImages = withoutNewCover;
+            removedMediaUrls.push(prevCover);
+          }
+        } else {
+          removedMediaUrls.push(prevCover);
+        }
+      }
+    }
+
+    if (galleryImages !== undefined) {
+      if (!Array.isArray(galleryImages) || galleryImages.length > MAX_GALLERY_IMAGES_PER_PRODUCT) {
+        res.status(400).json({ error: `Gallery supports up to ${MAX_GALLERY_IMAGES_PER_PRODUCT} images per app.` });
+        return;
+      }
+      const sanitizedGallery: string[] = [];
+      for (const rawImg of galleryImages) {
+        const validImg = isValidProductImageReference(rawImg);
+        if (!validImg) {
+          res.status(400).json({ error: 'One or more gallery image URLs are invalid.' });
+          return;
+        }
+        if (validImg !== product.imageUrl && !sanitizedGallery.includes(validImg)) {
+          sanitizedGallery.push(validImg);
+        }
+      }
+      const prevGallery = product.galleryImages ?? [];
+      for (const oldUrl of prevGallery) {
+        if (!sanitizedGallery.includes(oldUrl)) {
+          removedMediaUrls.push(oldUrl);
+        }
+      }
+      product.galleryImages = sanitizedGallery;
+    }
+
     if (trialEnabled !== undefined) product.trialEnabled = Boolean(trialEnabled);
-    if (trialDays !== undefined) product.trialDays = Math.max(0, Number(trialDays));
+    if (trialDays !== undefined) {
+      const parsedTrialDays = Number(trialDays);
+      if (Number.isFinite(parsedTrialDays)) {
+        product.trialDays = Math.max(0, Math.min(365, Math.floor(parsedTrialDays)));
+      }
+    }
     if (tagline && tagline.trim()) product.tagline = tagline.trim();
+    if (description && description.trim()) product.description = description.trim();
     if (latestVersion && latestVersion.trim()) product.latestVersion = latestVersion.trim();
     if (minimumSupportedVersion && minimumSupportedVersion.trim()) {
       product.minimumSupportedVersion = minimumSupportedVersion.trim();
     }
+
+    for (const oldUrl of removedMediaUrls) {
+      unlinkMediaIfUnreferenced(state, oldUrl);
+    }
+
     appendAuditLog(state, {
       actorId: actor.id,
       actorName: actor.name,
@@ -414,10 +798,209 @@ adminCatalogRoutes.patch(
       action: 'PRODUCT_UPDATED',
       targetType: 'PRODUCT',
       targetId: product.id,
-      summary: `Updated ${product.name} (trialEnabled=${product.trialEnabled}, trialDays=${product.trialDays}).`,
+      summary: `Updated ${product.name} (trialEnabled=${product.trialEnabled}, media=${product.galleryImages?.length ?? 0}, video=${product.youtubeUrl ? 'set' : 'none'}).`,
     });
     saveState(state);
     res.json({ product });
+  },
+);
+
+adminCatalogRoutes.post(
+  '/api/v1/admin/products/:productId/media',
+  requireAuth,
+  requireAdminPermission('catalog:manage'),
+  express.raw({ type: '*/*', limit: '12mb' }),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const product = state.products.find((p) => p.id === req.params.productId);
+    if (!product) {
+      res.status(404).json({ error: 'Software product not found.' });
+      return;
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Empty image file payload.' });
+      return;
+    }
+    if (req.body.length > MAX_MEDIA_BYTES) {
+      res.status(400).json({ error: 'Image size must not exceed 10 MB.' });
+      return;
+    }
+    const detected = detectImageExtensionAndMime(
+      req.body,
+      typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : undefined,
+    );
+    if (!detected) {
+      res.status(400).json({
+        error: 'Unsupported image format. Please upload a valid PNG, JPG, WEBP, or GIF image.',
+      });
+      return;
+    }
+
+    const roleHeader = String(req.headers['x-media-role'] || 'gallery').trim().toLowerCase();
+    const isCover = roleHeader === 'cover';
+    const currentGallery = product.galleryImages ?? [];
+    if (!isCover && currentGallery.length >= MAX_GALLERY_IMAGES_PER_PRODUCT) {
+      res.status(400).json({
+        error: `Maximum ${MAX_GALLERY_IMAGES_PER_PRODUCT} gallery photos reached for this software. Delete an old photo first.`,
+      });
+      return;
+    }
+
+    if (!fs.existsSync(MEDIA_DIR)) {
+      fs.mkdirSync(MEDIA_DIR, { recursive: true });
+    }
+    const storedName = `${product.id}-${Date.now()}-${crypto.randomBytes(5).toString('hex')}${detected.ext}`;
+    const safePath = resolveSafeMediaPath(storedName);
+    if (!safePath) {
+      res.status(400).json({ error: 'Invalid media storage path.' });
+      return;
+    }
+    fs.writeFileSync(safePath, req.body);
+    const mediaUrl = `/api/v1/public/media/${storedName}`;
+
+    if (isCover) {
+      const prevCover = product.imageUrl;
+      product.imageUrl = mediaUrl;
+      if (prevCover && !currentGallery.includes(prevCover)) {
+        unlinkMediaIfUnreferenced(state, prevCover);
+      }
+    } else {
+      product.galleryImages = [...currentGallery, mediaUrl];
+    }
+
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'PRODUCT_MEDIA_ADDED',
+      targetType: 'PRODUCT',
+      targetId: product.id,
+      summary: `Uploaded ${isCover ? 'cover' : 'gallery'} image for ${product.name}.`,
+    });
+    saveState(state);
+    res.status(201).json({ product, mediaUrl });
+  },
+);
+
+adminCatalogRoutes.delete(
+  '/api/v1/admin/products/:productId/media',
+  requireAuth,
+  requireAdminPermission('catalog:manage'),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const product = state.products.find((p) => p.id === req.params.productId);
+    if (!product) {
+      res.status(404).json({ error: 'Software product not found.' });
+      return;
+    }
+    const { imageUrl } = (req.body || {}) as { imageUrl?: unknown };
+    if (typeof imageUrl !== 'string' || !imageUrl.trim()) {
+      res.status(400).json({ error: 'imageUrl is required.' });
+      return;
+    }
+    const targetUrl = imageUrl.trim();
+    const currentGallery = product.galleryImages ?? [];
+    let modified = false;
+
+    if (currentGallery.includes(targetUrl)) {
+      product.galleryImages = currentGallery.filter((u) => u !== targetUrl);
+      modified = true;
+    }
+    if (product.imageUrl === targetUrl) {
+      const nextFallback =
+        (product.galleryImages && product.galleryImages.length > 0
+          ? product.galleryImages[0]
+          : ARTWORK_CHOICES[0]);
+      product.imageUrl = nextFallback;
+      modified = true;
+    }
+
+    if (!modified) {
+      res.status(404).json({ error: 'Specified image was not found on this product.' });
+      return;
+    }
+
+    unlinkMediaIfUnreferenced(state, targetUrl);
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'PRODUCT_MEDIA_REMOVED',
+      targetType: 'PRODUCT',
+      targetId: product.id,
+      summary: `Removed image from ${product.name}.`,
+    });
+    saveState(state);
+    res.json({ product });
+  },
+);
+
+adminCatalogRoutes.delete(
+  '/api/v1/admin/products/:productId',
+  requireAuth,
+  requireAdminPermission('catalog:manage'),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const idx = state.products.findIndex((p) => p.id === req.params.productId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Software product not found.' });
+      return;
+    }
+    const [removed] = state.products.splice(idx, 1);
+
+    const candidateStoredFiles = new Set<string>();
+    if (removed.installerStoredName) {
+      candidateStoredFiles.add(removed.installerStoredName);
+    }
+    state.releases = state.releases.filter((rel) => {
+      if (rel.productId === removed.id) {
+        if (rel.installerStoredName) {
+          candidateStoredFiles.add(rel.installerStoredName);
+        }
+        return false;
+      }
+      return true;
+    });
+
+    for (const [uploadId, session] of pendingChunkUploads.entries()) {
+      if (session.productId === removed.id) {
+        pendingChunkUploads.delete(uploadId);
+        const dir = resolveSafeUploadSessionDir(uploadId);
+        if (dir && fs.existsSync(dir)) {
+          try {
+            fs.rmSync(dir, { recursive: true, force: true });
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      }
+    }
+
+    for (const storedName of candidateStoredFiles) {
+      unlinkInstallerIfUnreferenced(state, storedName);
+    }
+
+    const candidateMedia = new Set<string>();
+    if (removed.imageUrl) candidateMedia.add(removed.imageUrl);
+    for (const img of removed.galleryImages ?? []) candidateMedia.add(img);
+    for (const mediaUrl of candidateMedia) {
+      unlinkMediaIfUnreferenced(state, mediaUrl);
+    }
+
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'PRODUCT_DELETED',
+      targetType: 'PRODUCT',
+      targetId: removed.id,
+      summary: `Deleted software product ${removed.name} (${removed.packages.length} packages) and its installer binaries.`,
+    });
+    saveState(state);
+    res.json({ deleted: true, productId: removed.id });
   },
 );
 
@@ -456,10 +1039,33 @@ adminCatalogRoutes.post(
       res.status(400).json({ error: 'Package name is required.' });
       return;
     }
-    const cycle = billingCycle || 'ANNUAL';
+    const rawCycle = billingCycle ?? 'ANNUAL';
+    if (!['MONTHLY', 'ANNUAL', 'ONCE'].includes(rawCycle)) {
+      res.status(400).json({ error: 'Billing cycle must be MONTHLY, ANNUAL, or ONCE.' });
+      return;
+    }
+    const cycle = rawCycle as 'MONTHLY' | 'ANNUAL' | 'ONCE';
     const billingType = cycle === 'ONCE' ? 'LIFETIME' : 'SUBSCRIPTION';
-    const limit = Math.max(1, Number(deviceLimit ?? 2));
-    const grace = Math.max(0, Number(offlineGraceDays ?? 14));
+    const rawLimit = Number(deviceLimit ?? 2);
+    const rawGrace = Number(offlineGraceDays ?? 14);
+    const rawPrice = Number(priceUsd ?? 99);
+    const rawSeatLimit = Number(userSeatLimit ?? rawLimit);
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0 || rawPrice > 1_000_000) {
+      res.status(400).json({ error: 'Package price must be greater than 0.' });
+      return;
+    }
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 10_000) {
+      res.status(400).json({ error: 'Device limit must be a positive integer.' });
+      return;
+    }
+    if (!Number.isInteger(rawGrace) || rawGrace < 0 || rawGrace > 3650) {
+      res.status(400).json({ error: 'Offline grace days must be between 0 and 3650.' });
+      return;
+    }
+    const limit = rawLimit;
+    const grace = rawGrace;
+    const parsedPrice = Math.round(rawPrice * 100) / 100;
+    const parsedSeats = Number.isFinite(rawSeatLimit) ? Math.max(1, Math.floor(rawSeatLimit)) : limit;
     const pkg: SoftwarePackage = {
       id: generateId('pkg'),
       productId: product.id,
@@ -467,9 +1073,9 @@ adminCatalogRoutes.post(
       targetAudience: targetAudience?.trim() || 'Windows Desktop Users',
       billingType,
       billingCycle: cycle,
-      priceUsd: Math.max(1, Number(priceUsd ?? 99)),
+      priceUsd: parsedPrice,
       deviceLimit: limit,
-      userSeatLimit: Math.max(1, Number(userSeatLimit ?? limit)),
+      userSeatLimit: parsedSeats,
       validationIntervalDays: 14,
       offlineGraceDays: grace,
       lifetimeFreeUpdateMonths: billingType === 'LIFETIME' ? 12 : undefined,
@@ -494,7 +1100,7 @@ adminCatalogRoutes.post(
   },
 );
 
-// Chunked Software Application Installer Upload (up to 250 MB across Cloud Run proxy limit)
+// Chunked Software Application Installer Upload (up to 10 GB across proxy chunk limits)
 adminCatalogRoutes.post(
   '/api/v1/admin/products/:productId/installer/init',
   requireAuth,
@@ -523,10 +1129,10 @@ adminCatalogRoutes.post(
     const sizeNum = Number(totalSize ?? 0);
     const chunksNum = Number(totalChunks ?? 0);
     if (!Number.isFinite(sizeNum) || sizeNum <= 0 || sizeNum > MAX_INSTALLER_BYTES) {
-      res.status(400).json({ error: 'File size must be between 1 byte and 250 MB.' });
+      res.status(400).json({ error: 'File size must be between 1 byte and 10 GB.' });
       return;
     }
-    if (!Number.isInteger(chunksNum) || chunksNum < 1 || chunksNum > 200) {
+    if (!Number.isInteger(chunksNum) || chunksNum < 1 || chunksNum > 10_000) {
       res.status(400).json({ error: 'Invalid chunk count.' });
       return;
     }
@@ -541,6 +1147,7 @@ adminCatalogRoutes.post(
 
     const targetVersion =
       typeof version === 'string' && version.trim() ? version.trim().slice(0, 32) : product.latestVersion;
+    const nowMs = Date.now();
     pendingChunkUploads.set(uploadId, {
       uploadId,
       productId: product.id,
@@ -549,7 +1156,8 @@ adminCatalogRoutes.post(
       totalSize: sizeNum,
       totalChunks: chunksNum,
       receivedChunks: new Set<number>(),
-      createdAtMs: Date.now(),
+      createdAtMs: nowMs,
+      lastActivityMs: nowMs,
     });
 
     res.status(201).json({ uploadId, safeName: parsedFile.safeName });
@@ -561,7 +1169,7 @@ adminCatalogRoutes.post(
   requireAuth,
   requireAnyAdminPermission(['catalog:manage', 'releases:publish']),
   express.raw({ type: '*/*', limit: '16mb' }),
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     const uploadId = String(req.headers['x-upload-id'] ?? '').trim();
     const chunkIndex = Number(req.headers['x-chunk-index']);
     const session = pendingChunkUploads.get(uploadId);
@@ -587,8 +1195,9 @@ adminCatalogRoutes.post(
       res.status(400).json({ error: 'Invalid chunk path.' });
       return;
     }
-    fs.writeFileSync(chunkPath, req.body);
+    await fs.promises.writeFile(chunkPath, req.body);
     session.receivedChunks.add(chunkIndex);
+    session.lastActivityMs = Date.now();
     res.json({ received: session.receivedChunks.size, totalChunks: session.totalChunks });
   },
 );
@@ -639,22 +1248,24 @@ adminCatalogRoutes.post(
 
     try {
       let totalWritten = 0;
-      const fd = fs.openSync(finalPath, 'w');
+      const fh = await fs.promises.open(finalPath, 'w');
       try {
         for (let i = 0; i < session.totalChunks; i++) {
           const chunkPath = path.resolve(sessionDir, `chunk-${i}.part`);
           if (!chunkPath.startsWith(sessionDir + path.sep) || !fs.existsSync(chunkPath)) {
             throw new Error(`Missing chunk #${i}`);
           }
-          const chunkBuf = fs.readFileSync(chunkPath);
+          const chunkBuf = await fs.promises.readFile(chunkPath);
           totalWritten += chunkBuf.length;
           if (totalWritten > MAX_INSTALLER_BYTES) {
-            throw new Error('File exceeds 250 MB maximum size limit.');
+            throw new Error('File exceeds 10 GB maximum size limit.');
           }
-          fs.writeSync(fd, chunkBuf);
+          await fh.write(chunkBuf, 0, chunkBuf.length);
+          // Delete processed chunk immediately to halve peak disk usage during 10 GB assembly
+          await fs.promises.unlink(chunkPath).catch(() => {});
         }
       } finally {
-        fs.closeSync(fd);
+        await fh.close();
       }
 
       const sha256 = await computeFileSha256(finalPath);
@@ -756,16 +1367,17 @@ adminCatalogRoutes.delete(
     delete product.installerStoredName;
     delete product.installerUploadedAt;
     delete product.installerUploadedBy;
+    product.installerSizeMb = 0;
 
-    if (prevStored && !state.releases.some((r) => r.installerStoredName === prevStored)) {
-      const oldPath = resolveSafeInstallerPath(prevStored);
-      if (oldPath && fs.existsSync(oldPath)) {
-        try {
-          fs.unlinkSync(oldPath);
-        } catch {
-          // Ignore cleanup failure
+    if (prevStored) {
+      for (const rel of state.releases) {
+        if (rel.productId === product.id && rel.installerStoredName === prevStored) {
+          delete rel.installerFileName;
+          delete rel.installerStoredName;
+          delete rel.installerSizeMb;
         }
       }
+      unlinkInstallerIfUnreferenced(state, prevStored);
     }
 
     appendAuditLog(state, {
@@ -798,19 +1410,21 @@ adminCatalogRoutes.post(
       releaseNotes?: string;
     };
     const product = state.products.find((p) => p.id === productId);
-    if (!product || !version || !stage || !installPolicy) {
-      res.status(400).json({ error: 'Product, version, stage, and install policy are required.' });
+    const validStages: ReleaseStage[] = ['DEVELOPMENT', 'INTERNAL_TESTING', 'BETA', 'STAGED_ROLLOUT', 'GA'];
+    const validPolicies: UpdateInstallPolicy[] = ['MANUAL_APPROVAL', 'SCHEDULED', 'AUTOMATIC'];
+    if (!product || !version || !version.trim() || !stage || !validStages.includes(stage) || !installPolicy || !validPolicies.includes(installPolicy)) {
+      res.status(400).json({ error: 'Valid product, version, stage, and install policy are required.' });
       return;
     }
     const release = {
       id: generateId('rel'),
       productId: product.id,
       productName: product.name,
-      version: version.trim(),
+      version: version.trim().slice(0, 32),
       stage,
       installPolicy,
       rolloutPercent: stage === 'GA' ? 100 : stage === 'STAGED_ROLLOUT' ? 25 : 5,
-      sha256: crypto.createHash('sha256').update(`${product.id}:${version}:${Date.now()}`).digest('hex'),
+      sha256: crypto.createHash('sha256').update(`${product.id}:${version.trim()}:${Date.now()}`).digest('hex'),
       signedByCert: product.installerPublisherCert,
       errorRatePercent: 0,
       crashCount: 0,
@@ -853,9 +1467,44 @@ adminCatalogRoutes.patch(
       installPolicy?: UpdateInstallPolicy;
       rolloutPercent?: number;
     };
-    if (stage) rel.stage = stage;
+    const validStages: ReleaseStage[] = ['DEVELOPMENT', 'INTERNAL_TESTING', 'BETA', 'STAGED_ROLLOUT', 'GA', 'ROLLED_BACK'];
+    const validPolicies: UpdateInstallPolicy[] = ['MANUAL_APPROVAL', 'SCHEDULED', 'AUTOMATIC'];
+    if (stage !== undefined && !validStages.includes(stage)) {
+      res.status(400).json({ error: 'Invalid release stage.' });
+      return;
+    }
+    if (installPolicy !== undefined && !validPolicies.includes(installPolicy)) {
+      res.status(400).json({ error: 'Invalid install policy.' });
+      return;
+    }
+    if (stage) {
+      rel.stage = stage;
+      if (rolloutPercent === undefined) {
+        if (stage === 'GA') rel.rolloutPercent = 100;
+        else if (stage === 'STAGED_ROLLOUT') rel.rolloutPercent = 25;
+        else if (stage === 'ROLLED_BACK') rel.rolloutPercent = 0;
+        else if (rel.rolloutPercent === 100 || rel.rolloutPercent === 0) rel.rolloutPercent = 5;
+      }
+      if (stage === 'GA') {
+        const product = state.products.find((p) => p.id === rel.productId);
+        if (product) {
+          product.latestVersion = rel.version;
+          product.installerSha256 = rel.sha256;
+          if (rel.installerFileName && rel.installerStoredName) {
+            product.installerFileName = rel.installerFileName;
+            product.installerStoredName = rel.installerStoredName;
+            if (rel.installerSizeMb) product.installerSizeMb = rel.installerSizeMb;
+          }
+        }
+      }
+    }
     if (installPolicy) rel.installPolicy = installPolicy;
-    if (rolloutPercent !== undefined) rel.rolloutPercent = Math.max(0, Math.min(100, Number(rolloutPercent)));
+    if (rolloutPercent !== undefined) {
+      const pct = Number(rolloutPercent);
+      if (Number.isFinite(pct)) {
+        rel.rolloutPercent = Math.max(0, Math.min(100, pct));
+      }
+    }
 
     appendAuditLog(state, {
       actorId: actor.id,
@@ -887,8 +1536,14 @@ adminCatalogRoutes.post(
       errorRatePercent?: number;
       crashCount?: number;
     };
-    rel.errorRatePercent = Math.max(0, Math.min(100, Number(errorRatePercent ?? rel.errorRatePercent + 3.2)));
-    rel.crashCount = Math.max(0, Math.floor(Number(crashCount ?? rel.crashCount + 18)));
+    const nextRate = errorRatePercent !== undefined ? Number(errorRatePercent) : rel.errorRatePercent + 3.2;
+    const nextCrash = crashCount !== undefined ? Number(crashCount) : rel.crashCount + 18;
+    if (!Number.isFinite(nextRate) || !Number.isFinite(nextCrash)) {
+      res.status(400).json({ error: 'Invalid crash telemetry values.' });
+      return;
+    }
+    rel.errorRatePercent = Math.max(0, Math.min(100, Math.round(nextRate * 100) / 100));
+    rel.crashCount = Math.max(0, Math.floor(nextCrash));
 
     if (rel.errorRatePercent >= 1.5 || rel.crashCount >= 10) {
       state.securityAlerts.unshift({
@@ -961,7 +1616,23 @@ adminCatalogRoutes.post(
           if (fallbackRelease.installerSizeMb) {
             product.installerSizeMb = fallbackRelease.installerSizeMb;
           }
+        } else {
+          delete product.installerFileName;
+          delete product.installerStoredName;
+          delete product.installerUploadedAt;
+          delete product.installerUploadedBy;
+          product.installerSizeMb = 0;
         }
+      } else {
+        delete product.installerFileName;
+        delete product.installerStoredName;
+        delete product.installerUploadedAt;
+        delete product.installerUploadedBy;
+        product.installerSizeMb = 0;
+        product.installerSha256 = crypto
+          .createHash('sha256')
+          .update(`${product.id}:${restoreVersion}`)
+          .digest('hex');
       }
     }
 
@@ -976,5 +1647,35 @@ adminCatalogRoutes.post(
     });
     saveState(state);
     res.json({ release: rel, restoredVersion: restoreVersion, product });
+  },
+);
+
+adminCatalogRoutes.delete(
+  '/api/v1/admin/releases/:releaseId',
+  requireAuth,
+  requireAdminPermission('releases:publish'),
+  (req: AuthedRequest, res) => {
+    const state = getState();
+    const actor = resolveAdminActor(req)!;
+    const idx = state.releases.findIndex((r) => r.id === req.params.releaseId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Release not found.' });
+      return;
+    }
+    const [removed] = state.releases.splice(idx, 1);
+    if (removed.installerStoredName) {
+      unlinkInstallerIfUnreferenced(state, removed.installerStoredName);
+    }
+    appendAuditLog(state, {
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.adminRole,
+      action: 'RELEASE_DELETED',
+      targetType: 'RELEASE',
+      targetId: removed.id,
+      summary: `Deleted release ${removed.productName} v${removed.version}.`,
+    });
+    saveState(state);
+    res.json({ deleted: true, releaseId: removed.id });
   },
 );

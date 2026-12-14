@@ -186,7 +186,7 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
                   </div>
                   {m.userId !== organization.ceoUserId && (
                     <div className="flex flex-wrap gap-2">
-                      {m.status === 'INVITED' && (
+                      {(m.status === 'INVITED' || m.status === 'PENDING_VERIFICATION') && (
                         <button
                           type="button"
                           onClick={() => onMemberLifecycle(m.id, 'ACTIVATE')}
@@ -311,7 +311,7 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
                       <div className="font-semibold text-[#0F172A]">{r.name}</div>
                       <div className="text-[#64748B]">Scope: {r.scope}</div>
                     </div>
-                    {r.name !== 'Owner / CEO' && (
+                    {isCeo && r.name !== 'Owner / CEO' && (
                       <button
                         type="button"
                         onClick={() => onToggleRoleExportPerm(r.id, r.permissions)}
@@ -507,34 +507,40 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
             {/* Audited Data Export */}
             <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-3 text-xs">
               <h2 className="text-sm font-semibold text-[#0F172A]">Audited Data Export (CEO Only)</h2>
-              <form onSubmit={onDataExport} className="space-y-2.5">
-                <input
-                  type="text"
-                  required
-                  value={exportForm.scope}
-                  onChange={(e) => onExportFormChange((p) => ({ ...p, scope: e.target.value }))}
-                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Export reason (e.g. Annual Audit)"
-                  value={exportForm.reason}
-                  onChange={(e) => onExportFormChange((p) => ({ ...p, reason: e.target.value }))}
-                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
-                />
-                <label className="flex items-center gap-2 text-[#334155]">
+              {isCeo ? (
+                <form onSubmit={onDataExport} className="space-y-2.5">
                   <input
-                    type="checkbox"
-                    checked={exportForm.reauthConfirmed}
-                    onChange={(e) => onExportFormChange((p) => ({ ...p, reauthConfirmed: e.target.checked }))}
+                    type="text"
+                    required
+                    value={exportForm.scope}
+                    onChange={(e) => onExportFormChange((p) => ({ ...p, scope: e.target.value }))}
+                    className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
                   />
-                  <span>Confirm CEO re-authentication</span>
-                </label>
-                <button type="submit" className="px-4 py-2 font-medium text-white bg-[#0F172A] rounded-lg">
-                  Export Organization Data
-                </button>
-              </form>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Export reason (e.g. Annual Audit)"
+                    value={exportForm.reason}
+                    onChange={(e) => onExportFormChange((p) => ({ ...p, reason: e.target.value }))}
+                    className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+                  />
+                  <label className="flex items-center gap-2 text-[#334155]">
+                    <input
+                      type="checkbox"
+                      checked={exportForm.reauthConfirmed}
+                      onChange={(e) => onExportFormChange((p) => ({ ...p, reauthConfirmed: e.target.checked }))}
+                    />
+                    <span>Confirm CEO re-authentication</span>
+                  </label>
+                  <button type="submit" className="px-4 py-2 font-medium text-white bg-[#0F172A] rounded-lg">
+                    Export Organization Data
+                  </button>
+                </form>
+              ) : (
+                <p className="text-[#64748B]">
+                  Only the verified Organization CEO can run audited full-ledger data exports.
+                </p>
+              )}
               {organization.dataExports.length > 0 && (
                 <div className="pt-2 border-t border-[#E2E8F0] text-[#64748B]">
                   Latest export: {organization.dataExports[0].scope} ({organization.dataExports[0].status})
@@ -549,7 +555,7 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
               <h2 className="text-sm font-semibold text-[#0F172A]">CEO Transfer & Succession</h2>
               <form onSubmit={onSuccessionSubmit} className="space-y-2.5">
                 <select
-                  value={successionForm.type}
+                  value={isCeo ? successionForm.type : 'EXCEPTIONAL_SUCCESSION'}
                   onChange={(e) =>
                     onSuccessionFormChange((p) => ({
                       ...p,
@@ -558,7 +564,7 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
                   }
                   className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
                 >
-                  <option value="CEO_TRANSFER">Voluntary CEO Transfer (CEO Only)</option>
+                  {isCeo && <option value="CEO_TRANSFER">Voluntary CEO Transfer (CEO Only)</option>}
                   <option value="EXCEPTIONAL_SUCCESSION">Exceptional Succession (Requires Admin Review)</option>
                 </select>
                 <div className="grid grid-cols-2 gap-2">
@@ -623,22 +629,28 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
               <p className="text-[#64748B]">
                 Controlled closure keeps a 30-day data export window and requires Super Admin approval.
               </p>
-              <form onSubmit={onClosureSubmit} className="space-y-2.5">
-                <textarea
-                  rows={3}
-                  required
-                  placeholder="Reason for closing organization..."
-                  value={closureReason}
-                  onChange={(e) => onClosureReasonChange(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 font-medium text-[#DC2626] border border-red-200 rounded-lg hover:bg-red-50"
-                >
-                  Request Organization Closure
-                </button>
-              </form>
+              {isCeo ? (
+                <form onSubmit={onClosureSubmit} className="space-y-2.5">
+                  <textarea
+                    rows={3}
+                    required
+                    placeholder="Reason for closing organization..."
+                    value={closureReason}
+                    onChange={(e) => onClosureReasonChange(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 font-medium text-[#DC2626] border border-red-200 rounded-lg hover:bg-red-50"
+                  >
+                    Request Organization Closure
+                  </button>
+                </form>
+              ) : (
+                <div className="text-[#64748B]">
+                  Only the verified Organization CEO can request organization closure.
+                </div>
+              )}
               {organization.closureRequests.length > 0 && (
                 <div className="pt-2 border-t border-[#E2E8F0] space-y-1">
                   {organization.closureRequests.map((c) => (

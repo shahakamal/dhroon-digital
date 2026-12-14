@@ -13,9 +13,13 @@ import type {
   MaintenanceConfig,
   Order,
   Organization,
+  PayledgerPublicStatus,
+  PaymentAccount,
   PublicBannerConfig,
+  PublicUser,
   RefundRequest,
   SecurityAlert,
+  SmsDeliveryLog,
   SoftwareProduct,
   SoftwareRelease,
   SoftwareSubscription,
@@ -23,6 +27,12 @@ import type {
   SupportTicket,
   TaxConfig,
 } from '../../types';
+
+export interface AdminCustomerSummary extends PublicUser {
+  ordersCount: number;
+  licensesCount: number;
+  activeSessionsCount: number;
+}
 
 export interface AdminOverviewResponse {
   products: SoftwareProduct[];
@@ -36,17 +46,22 @@ export interface AdminOverviewResponse {
   supportTickets: SupportTicket[];
   recoveryRequests: AccountRecoveryRequest[];
   staffAdmins: StaffAdmin[];
+  paymentAccounts?: PaymentAccount[];
+  payledgerStatus?: PayledgerPublicStatus;
   coupons: DiscountCoupon[];
   taxConfig: TaxConfig;
   publicBanner: PublicBannerConfig;
   knowledgeBase: KnowledgeArticle[];
   securityAlerts: SecurityAlert[];
+  smsDeliveryLogs?: SmsDeliveryLog[];
+  smsGatewayConfigured?: boolean;
   backupConfig: BackupConfig;
   auditLogs: AuditLogEntry[];
   auditVerification: { valid: boolean; checkedCount: number; brokenAtSeq?: number };
   maintenance: MaintenanceConfig;
   domainConfig: DomainConfig;
   customersCount: number;
+  customers?: AdminCustomerSummary[];
   dailyTrends?: DailyTrendPoint[];
 }
 
@@ -56,6 +71,7 @@ export type AdminTab =
   | 'LICENSES'
   | 'CATALOG_RELEASES'
   | 'ORGANIZATIONS'
+  | 'CUSTOMERS'
   | 'ADMIN_TEAM'
   | 'AUDIT_MAINTENANCE';
 
@@ -93,7 +109,7 @@ export const ADMIN_ROLE_VIEW_LIST: AdminRoleViewProfile[] = [
     label: 'Master Console',
     shortLabel: 'Master',
     description: 'Full platform control across revenue, licensing, software releases, governance, admin team, and security.',
-    tabs: ['OVERVIEW', 'COMMERCE', 'LICENSES', 'CATALOG_RELEASES', 'ORGANIZATIONS', 'ADMIN_TEAM', 'AUDIT_MAINTENANCE'],
+    tabs: ['OVERVIEW', 'COMMERCE', 'LICENSES', 'CATALOG_RELEASES', 'ORGANIZATIONS', 'CUSTOMERS', 'ADMIN_TEAM', 'AUDIT_MAINTENANCE'],
     defaultTab: 'OVERVIEW',
   },
   {
@@ -108,8 +124,8 @@ export const ADMIN_ROLE_VIEW_LIST: AdminRoleViewProfile[] = [
     role: 'SUPPORT_AGENT',
     label: 'Support View',
     shortLabel: 'Support',
-    description: 'Focused view for organization verification, CEO transfers, identity recovery, support tickets, and PC device seats.',
-    tabs: ['OVERVIEW', 'ORGANIZATIONS', 'LICENSES'],
+    description: 'Focused view for organization verification, customer directory, CEO transfers, identity recovery, support tickets, and PC device seats.',
+    tabs: ['OVERVIEW', 'ORGANIZATIONS', 'CUSTOMERS', 'LICENSES'],
     defaultTab: 'OVERVIEW',
   },
   {

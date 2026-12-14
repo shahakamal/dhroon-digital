@@ -56,6 +56,9 @@ export interface PublicUser {
   emailVerified: boolean;
   mobileVerified: boolean;
   mfaEnabled: boolean;
+  status?: 'ACTIVE' | 'SUSPENDED';
+  suspendedReason?: string;
+  suspendedAt?: string;
   createdAt?: string;
   notificationPreferences: NotificationPreference;
 }
@@ -75,12 +78,22 @@ export interface SupportTicket {
   lastMessage: string;
 }
 
+export interface RecoveryAttachment {
+  id: string;
+  fileName: string;
+  storedName: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'application/pdf';
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
 export interface AccountRecoveryRequest {
   id: string;
   applicantName: string;
   emailOrMobile: string;
   handwrittenApplicationSummary: string;
   identityDocRef: string;
+  attachments?: RecoveryAttachment[];
   status: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
   createdAt: string;
   reviewedBy?: string;
@@ -129,7 +142,22 @@ export interface PublicBannerConfig {
   enabled: boolean;
   tone: 'INFO' | 'WARNING' | 'CRITICAL';
   message: string;
+  startsAt?: string;
+  endsAt?: string;
+  linkLabel?: string;
+  linkUrl?: string;
   updatedAt: string;
+}
+
+export interface SmsDeliveryLog {
+  id: string;
+  maskedRecipient: string;
+  purpose: 'REGISTER' | 'SIGN_IN' | 'PORTAL_VERIFY' | 'PASSWORD_RESET' | 'ACCOUNT_RECOVERY' | 'ADMIN_TEST';
+  deliveryMode: 'SMS_GATEWAY' | 'SANDBOX_PREVIEW';
+  status: 'SENT' | 'FAILED';
+  messageId?: string;
+  summary: string;
+  createdAt: string;
 }
 
 export interface KnowledgeArticle {

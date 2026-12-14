@@ -3,16 +3,18 @@ import { Building2, CreditCard, KeyRound, RefreshCw, Shield } from 'lucide-react
 import { apiRequest } from '../../api/client';
 import { CurrencySelector } from '../common/CurrencySelector';
 import { InvoiceModal } from '../common/InvoiceModal';
+import { PayledgerHostedModal } from '../common/PayledgerHostedModal';
 import { SubscriptionsOrdersTab } from './SubscriptionsOrdersTab';
 import { LicensesOfflineTab } from './LicensesOfflineTab';
 import { OrganizationTab, type OrgSubTab } from './OrganizationTab';
 import { SecuritySupportTab } from './SecuritySupportTab';
-import { RefundRequestModal, ReplaceDeviceModal } from './PortalModals';
-import type { CurrencyCode } from '../../utils/currency';
+import { RefundRequestModal, ReplaceDeviceModal, PayledgerProofModal } from './PortalModals';
+import { formatMoney, type CurrencyCode } from '../../utils/currency';
 import type {
   DeviceTrialRecord,
   KnowledgeArticle,
   License,
+  MaintenanceConfig,
   Order,
   Organization,
   PublicBannerConfig,
@@ -39,6 +41,7 @@ interface PortalOverviewResponse {
   releases: SoftwareRelease[];
   taxConfig?: TaxConfig;
   publicBanner?: PublicBannerConfig;
+  maintenance?: MaintenanceConfig;
   knowledgeBase?: KnowledgeArticle[];
 }
 
@@ -50,6 +53,11 @@ interface CustomerPortalProps {
   onCurrencyChange: (code: CurrencyCode) => void;
   onRefreshBootstrap: () => void;
   onUserUpdated: (user: PublicUser) => void;
+  onOrderSettled?: (payload: {
+    status: 'CONFIRMED' | 'FAILED';
+    orderNumber: string;
+    licenseKey?: string | null;
+  }) => void;
 }
 
 type PortalTab = 'SUBSCRIPTIONS' | 'LICENSES' | 'ORGANIZATION' | 'SECURITY_SUPPORT';
@@ -61,6 +69,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   initialTab = 'SUBSCRIPTIONS',
   onCurrencyChange,
   onUserUpdated,
+  onOrderSettled,
 }) => {
   const [data, setData] = useState<PortalOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -77,6 +86,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     onUserUpdatedRef.current = onUserUpdated;
   }, [onUserUpdated]);
 
+  const onOrderSettledRef = useRef(onOrderSettled);
+  useEffect(() => {
+    onOrderSettledRef.current = onOrderSettled;
+  }, [onOrderSettled]);
+
   // Device & Offline Simulator states
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   const [replaceTarget, setReplaceTarget] = useState<{ licenseId: string; oldDeviceId: string; oldName: string } | null>(null);
@@ -91,10 +105,24 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     allowedOfflineFeatures: string[];
   } | null>(null);
 
-  // Refund & Invoice modal states
+  // Refund, PayLedger proof & Invoice modal states
   const [refundOrder, setRefundOrder] = useState<{ orderId: string; subscriptionId: string; productName: string } | null>(null);
   const [refundReason, setRefundReason] = useState('');
   const [refundModalError, setRefundModalError] = useState<string | null>(null);
+  const [proofOrder, setProofOrder] = useState<{
+    id: string;
+    orderNumber: string;
+    providerCode: string;
+    invoiceRef?: string;
+    receivingNumber?: string | null;
+    amountBdtLabel: string;
+    checkoutUrl?: string | null;
+  } | null>(null);
+  const [proofSenderNumber, setProofSenderNumber] = useState('');
+  const [proofTxId, setProofTxId] = useState('');
+  const [proofBusy, setProofBusy] = useState(false);
+  const [proofModalError, setProofModalError] = useState<string | null>(null);
+  const [hostedPayledgerOrder, setHostedPayledgerOrder] = useState<Order | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
 
   // Organization forms
@@ -117,64 +145,140 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [closureReason, setClosureReason] = useState('');
 
   // Support ticket & Knowledge Base state
-  const [ticketForm, setTicketForm] = useState({
-    productName: 'Vektor Ledger Pro',
+  const [ticketForm, setTicketForm] = useState(() => ({
+    productName: products[0]?.name || 'Platform Account',
     subject: '',
     category: 'TECHNICAL' as const,
     priority: 'MEDIUM' as const,
     message: '',
-  });
+  }));
   const [kbQuery, setKbQuery] = useState('');
   const [kbCategory, setKbCategory] = useState<string>('ALL');
 
-  const loadPortal = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiRequest<PortalOverviewResponse>('/api/v1/portal/overview', {
-        token: authToken,
-      });
-      setData(res);
-      onUserUpdatedRef.current(res.user);
-
-      if (res.licenses.length > 0) {
-        setSimLicenseId((prev) =>
-          prev && res.licenses.some((l) => l.id === prev) ? prev : res.licenses[0].id,
-        );
-      }
-      if (res.organization) {
-        const org = res.organization;
-        setInviteForm((prev) => {
-          const validRole = org.roles.some((r) => r.id === prev.roleId)
-            ? prev.roleId
-            : (org.roles.find((r) => !r.isSensitive) ?? org.roles[0])?.id ?? '';
-          const validBranch = org.branches.some((b) => b.id === prev.branchId)
-            ? prev.branchId
-            : org.branches[0]?.id ?? '';
-          return { ...prev, roleId: validRole, branchId: validBranch };
+  const fetchPortalOverview = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await apiRequest<PortalOverviewResponse>('/api/v1/portal/overview', {
+          token: authToken,
         });
-        setDeptForm((prev) => ({
-          ...prev,
-          branchId: org.branches.some((b) => b.id === prev.branchId)
-            ? prev.branchId
-            : org.branches[0]?.id ?? '',
-        }));
-        setTeamForm((prev) => ({
-          ...prev,
-          departmentId: org.departments.some((d) => d.id === prev.departmentId)
-            ? prev.departmentId
-            : org.departments[0]?.id ?? '',
-        }));
+        setData(res);
+        onUserUpdatedRef.current(res.user);
+
+        if (res.licenses.length > 0) {
+          setSimLicenseId((prev) =>
+            prev && res.licenses.some((l) => l.id === prev) ? prev : res.licenses[0].id,
+          );
+        }
+        if (res.organization) {
+          const org = res.organization;
+          setInviteForm((prev) => {
+            const validRole = org.roles.some((r) => r.id === prev.roleId)
+              ? prev.roleId
+              : (org.roles.find((r) => !r.isSensitive) ?? org.roles[0])?.id ?? '';
+            const validBranch = org.branches.some((b) => b.id === prev.branchId)
+              ? prev.branchId
+              : org.branches[0]?.id ?? '';
+            return { ...prev, roleId: validRole, branchId: validBranch };
+          });
+          setDeptForm((prev) => ({
+            ...prev,
+            branchId: org.branches.some((b) => b.id === prev.branchId)
+              ? prev.branchId
+              : org.branches[0]?.id ?? '',
+          }));
+          setTeamForm((prev) => ({
+            ...prev,
+            departmentId: org.departments.some((d) => d.id === prev.departmentId)
+              ? prev.departmentId
+              : org.departments[0]?.id ?? '',
+          }));
+        }
+      } catch (err) {
+        if (!silent) {
+          setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load portal.' });
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } catch (err) {
-      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load portal.' });
-    } finally {
-      setLoading(false);
-    }
-  }, [authToken]);
+    },
+    [authToken],
+  );
+
+  const loadPortal = useCallback(() => fetchPortalOverview(false), [fetchPortalOverview]);
 
   useEffect(() => {
     loadPortal();
   }, [loadPortal]);
+
+  // Silently poll PayLedger status when user has pending mobile-money orders in the portal
+  const pendingPayledgerOrderIds = (data?.orders ?? [])
+    .filter(
+      (ord) =>
+        ord.status === 'PENDING_VERIFICATION' &&
+        (ord.paymentMethod === 'PAYLEDGER' || ord.paymentMethod === 'DIRECT_MERCHANT'),
+    )
+    .map((ord) => ord.id)
+    .join(',');
+
+  useEffect(() => {
+    if (!pendingPayledgerOrderIds || loading) return;
+    const ids = pendingPayledgerOrderIds.split(',').filter(Boolean);
+    let cancelled = false;
+
+    const pollPending = async () => {
+      for (const orderId of ids) {
+        if (cancelled) return;
+        try {
+          const res = await apiRequest<{
+            order: Order;
+            licenses: License[];
+            licenseKey: string | null;
+          }>(`/api/v1/orders/${orderId}/status`, { token: authToken });
+          if (cancelled) return;
+          if (res.order.status === 'CONFIRMED') {
+            setHostedPayledgerOrder((curr) => (curr?.id === res.order.id ? null : curr));
+            onOrderSettledRef.current?.({
+              status: 'CONFIRMED',
+              orderNumber: res.order.orderNumber,
+              licenseKey: res.licenseKey,
+            });
+            setFeedback({
+              type: 'success',
+              text: res.licenseKey
+                ? `Payment confirmed for ${res.order.orderNumber}! Active License Key: ${res.licenseKey}`
+                : `Payment confirmed for ${res.order.orderNumber}!`,
+            });
+            await fetchPortalOverview(true);
+            return;
+          }
+          if (res.order.status === 'FAILED') {
+            setHostedPayledgerOrder((curr) => (curr?.id === res.order.id ? null : curr));
+            onOrderSettledRef.current?.({
+              status: 'FAILED',
+              orderNumber: res.order.orderNumber,
+            });
+            setFeedback({
+              type: 'error',
+              text: res.order.payledgerRejectionReason
+                ? `Order ${res.order.orderNumber} failed: ${res.order.payledgerRejectionReason}`
+                : `Order ${res.order.orderNumber} was rejected or expired.`,
+            });
+            await fetchPortalOverview(true);
+            return;
+          }
+        } catch {
+          // Ignore transient polling failures
+        }
+      }
+    };
+
+    const timer = window.setInterval(pollPending, 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authToken, fetchPortalOverview, loading, pendingPayledgerOrderIds]);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
@@ -210,6 +314,140 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       await loadPortal();
     } catch (err) {
       showNotice('error', err instanceof Error ? err.message : 'Plan change failed.');
+    }
+  };
+
+  const handleCheckOrderStatus = async (orderId: string) => {
+    try {
+      const res = await apiRequest<{
+        order: Order;
+        licenses: License[];
+        licenseKey: string | null;
+      }>(`/api/v1/orders/${orderId}/status`, { token: authToken });
+      if (res.order.status === 'CONFIRMED') {
+        setHostedPayledgerOrder((curr) => (curr?.id === res.order.id ? null : curr));
+        onOrderSettledRef.current?.({
+          status: 'CONFIRMED',
+          orderNumber: res.order.orderNumber,
+          licenseKey: res.licenseKey,
+        });
+        showNotice(
+          'success',
+          res.licenseKey
+            ? `Payment confirmed for ${res.order.orderNumber}! Active License Key: ${res.licenseKey}`
+            : `Payment confirmed for ${res.order.orderNumber}!`,
+        );
+      } else if (res.order.status === 'FAILED') {
+        setHostedPayledgerOrder((curr) => (curr?.id === res.order.id ? null : curr));
+        onOrderSettledRef.current?.({
+          status: 'FAILED',
+          orderNumber: res.order.orderNumber,
+        });
+        showNotice(
+          'error',
+          res.order.payledgerRejectionReason
+            ? `Order ${res.order.orderNumber} failed: ${res.order.payledgerRejectionReason}`
+            : `Order ${res.order.orderNumber} was rejected or expired.`,
+        );
+      } else {
+        showNotice(
+          'success',
+          `Order ${res.order.orderNumber} is currently ${res.order.payledgerStatus || res.order.status}.`,
+        );
+      }
+      await loadPortal();
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'Could not refresh order status.');
+    }
+  };
+
+  const handleOpenPayledgerModal = (ord: Order) => {
+    setProofModalError(null);
+    setProofSenderNumber('');
+    setProofTxId(ord.payledgerTxId || '');
+    const amountBdt =
+      ord.payledgerAmountMinor !== undefined
+        ? `৳${(ord.payledgerAmountMinor / 100).toLocaleString('en-US', {
+            minimumFractionDigits: 0,
+            maximumFractionDigits: 2,
+          })} BDT`
+        : formatMoney(ord.totalUsd, 'BDT');
+    setProofOrder({
+      id: ord.id,
+      orderNumber: ord.orderNumber,
+      providerCode: ord.payledgerProviderCode || 'BKASH',
+      invoiceRef: ord.payledgerInvoiceRef || ord.payledgerInvoiceId || ord.bankReference,
+      receivingNumber: ord.payledgerReceivingNumber ?? null,
+      amountBdtLabel: amountBdt,
+      checkoutUrl: ord.payledgerCheckoutUrl ?? null,
+    });
+  };
+
+  const handleSubmitPayledgerProof = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!proofOrder) return;
+    setProofModalError(null);
+    if (proofSenderNumber.trim().length < 6) {
+      setProofModalError('Enter the mobile number you sent money from.');
+      return;
+    }
+    setProofBusy(true);
+    try {
+      const res = await apiRequest<{
+        order: Order;
+        licenses?: License[];
+        licenseKey?: string | null;
+        verificationOutcome?: string | null;
+        paymentStatus?: string | null;
+        reason?: string | null;
+      }>(`/api/v1/orders/${proofOrder.id}/payledger-submit`, {
+        method: 'POST',
+        token: authToken,
+        body: {
+          providerCode: proofOrder.providerCode,
+          senderNumber: proofSenderNumber.trim(),
+          submittedTxId: proofTxId.trim() || null,
+        },
+      });
+      setProofOrder(null);
+      setProofSenderNumber('');
+      setProofTxId('');
+
+      if (res.order.status === 'CONFIRMED') {
+        onOrderSettledRef.current?.({
+          status: 'CONFIRMED',
+          orderNumber: res.order.orderNumber,
+          licenseKey: res.licenseKey,
+        });
+        showNotice(
+          'success',
+          res.licenseKey
+            ? `Payment confirmed for ${res.order.orderNumber}! Active License Key: ${res.licenseKey}`
+            : `Payment confirmed for ${res.order.orderNumber}!`,
+        );
+      } else if (res.order.status === 'FAILED') {
+        onOrderSettledRef.current?.({
+          status: 'FAILED',
+          orderNumber: res.order.orderNumber,
+        });
+        showNotice(
+          'error',
+          res.reason ||
+            res.order.payledgerRejectionReason ||
+            `Order ${res.order.orderNumber} was rejected or expired.`,
+        );
+      } else {
+        showNotice(
+          'success',
+          res.reason ||
+            `Proof submitted for ${res.order.orderNumber} (${res.verificationOutcome || res.paymentStatus || 'PENDING'}). Click Check Status shortly if needed.`,
+        );
+      }
+      await loadPortal();
+    } catch (err) {
+      setProofModalError(err instanceof Error ? err.message : 'Verification submission failed.');
+    } finally {
+      setProofBusy(false);
     }
   };
 
@@ -462,20 +700,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const handleSuccessionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!data?.organization) return;
+    const isCeoActor = data.user.role === 'ORG_CEO';
+    const effectiveType = isCeoActor ? successionForm.type : 'EXCEPTIONAL_SUCCESSION';
     try {
       await apiRequest(`/api/v1/organizations/${data.organization.id}/succession`, {
         method: 'POST',
         token: authToken,
-        body: successionForm,
+        body: { ...successionForm, type: effectiveType },
       });
       setSuccessionForm({
-        type: 'CEO_TRANSFER',
+        type: isCeoActor ? 'CEO_TRANSFER' : 'EXCEPTIONAL_SUCCESSION',
         proposedNewCeoName: '',
         proposedNewCeoEmail: '',
         supportingDocRef: '',
         reason: '',
       });
-      showNotice('success', 'CEO transfer request submitted for Super Admin approval.');
+      showNotice('success', 'CEO succession request submitted for Super Admin review.');
       await loadPortal();
     } catch (err) {
       showNotice('error', err instanceof Error ? err.message : 'Succession request failed.');
@@ -549,7 +789,28 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     );
   }
 
-  if (!data) return null;
+  if (!data) {
+    return (
+      <div className="max-w-[1140px] mx-auto px-6 py-12">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-[#0F172A]">Unable to load customer portal</h2>
+            <p className="text-xs text-[#DC2626]">
+              {feedback?.text || 'Your session or network connection could not be verified right now.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadPortal}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:bg-[#1E3A8A] shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const { user, organization, orders, subscriptions, licenses, refunds, tickets, sessions } = data;
   const activeSeats = organization ? organization.members.filter((m) => m.status !== 'REMOVED').length : 0;
@@ -558,6 +819,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   return (
     <div className="min-h-[calc(100vh-65px)] bg-[#F8FAFC]">
+      {data.maintenance?.customerDashboard && (
+        <div className="bg-amber-50 border-b border-amber-200 px-6 py-2.5 text-xs text-amber-900">
+          <div className="max-w-[1140px] mx-auto">
+            Notice: {data.maintenance.noticeMessage || 'Customer portal maintenance is currently in progress.'}
+          </div>
+        </div>
+      )}
       <div className={`max-w-[1140px] mx-auto px-6 py-7 space-y-6 ${invoiceOrder ? 'print:hidden' : ''}`}>
         {/* Clean Top Account Bar + 4 Simple Tabs */}
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -635,6 +903,21 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           </button>
         </nav>
 
+        {!user.mobileVerified && (
+          <div className="p-3.5 rounded-lg border bg-amber-50 border-amber-200 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Your mobile number ({user.mobile || 'not set'}) is not verified yet. Verify it with a 6-digit SMS code.
+            </span>
+            <button
+              type="button"
+              onClick={() => setTab('SECURITY_SUPPORT')}
+              className="font-medium underline shrink-0 cursor-pointer"
+            >
+              Verify Number
+            </button>
+          </div>
+        )}
+
         {feedback && (
           <div
             className={`p-3.5 rounded-lg border text-xs flex items-center justify-between gap-4 ${
@@ -659,20 +942,39 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             currency={currency}
             onToggleAutoRenew={handleToggleAutoRenew}
             onPlanChange={handlePlanChange}
+            onCheckOrderStatus={handleCheckOrderStatus}
+            onOpenPayledgerModal={handleOpenPayledgerModal}
+            onOpenPayledgerPopup={(ord) => setHostedPayledgerOrder(ord)}
             onSelectInvoice={setInvoiceOrder}
             onOpenRefundModal={(ord) => {
-              const matchingSub = subscriptions.find((s) =>
-                ord.items.some((it) => it.productId === s.productId),
+              const orderSubs = subscriptions.filter((s) => {
+                if (s.id.startsWith('sub_ord_')) {
+                  return s.id.startsWith(`sub_${ord.id}_`);
+                }
+                return (
+                  s.accountId === ord.accountId &&
+                  ord.items.some(
+                    (it) =>
+                      it.productId === s.productId &&
+                      it.packageId === s.packageId &&
+                      it.commercialSnapshot.capturedAt === s.purchasedSnapshot.capturedAt,
+                  )
+                );
+              });
+              const eligibleSub = orderSubs.find(
+                (s) =>
+                  s.status !== 'REFUNDED' &&
+                  !refunds.some((r) => r.orderId === ord.id && r.subscriptionId === s.id && r.status !== 'REJECTED'),
               );
-              if (matchingSub) {
+              if (eligibleSub) {
                 setRefundModalError(null);
                 setRefundOrder({
                   orderId: ord.id,
-                  subscriptionId: matchingSub.id,
-                  productName: matchingSub.productName,
+                  subscriptionId: eligibleSub.id,
+                  productName: eligibleSub.productName,
                 });
               } else {
-                showNotice('error', 'No active subscription found for refund.');
+                showNotice('error', 'No remaining refundable subscription found for this order.');
               }
             }}
           />
@@ -739,7 +1041,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
         {tab === 'SECURITY_SUPPORT' && (
           <SecuritySupportTab
+            authToken={authToken}
             user={user}
+            products={products}
             sessions={sessions}
             tickets={tickets}
             knowledgeBase={data.knowledgeBase ?? []}
@@ -752,6 +1056,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             onTerminateSession={handleTerminateSession}
             onUpdateNotifPref={handleUpdateNotifPref}
             onCreateTicket={handleCreateTicket}
+            onMobileVerified={(updatedUser) => {
+              setData((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+              onUserUpdatedRef.current(updatedUser);
+            }}
           />
         )}
       </div>
@@ -772,6 +1080,67 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         onReasonChange={setRefundReason}
         onClose={() => setRefundOrder(null)}
         onSubmit={handleRefundSubmit}
+      />
+
+      <PayledgerProofModal
+        order={proofOrder}
+        senderNumber={proofSenderNumber}
+        txId={proofTxId}
+        busy={proofBusy}
+        error={proofModalError}
+        onSenderNumberChange={setProofSenderNumber}
+        onTxIdChange={setProofTxId}
+        onClose={() => setProofOrder(null)}
+        onSubmit={handleSubmitPayledgerProof}
+        onOpenHostedPopup={() => {
+          if (!proofOrder) return;
+          const matching = orders.find((o) => o.id === proofOrder.id);
+          if (matching) {
+            setProofOrder(null);
+            setHostedPayledgerOrder(matching);
+          }
+        }}
+      />
+
+      <PayledgerHostedModal
+        open={Boolean(hostedPayledgerOrder)}
+        authToken={authToken}
+        orderId={hostedPayledgerOrder?.id}
+        checkoutUrl={hostedPayledgerOrder?.payledgerCheckoutUrl}
+        orderNumber={hostedPayledgerOrder?.orderNumber}
+        invoiceRef={hostedPayledgerOrder?.payledgerInvoiceRef || hostedPayledgerOrder?.payledgerInvoiceId}
+        providerCode={hostedPayledgerOrder?.payledgerProviderCode}
+        amountBdt={
+          hostedPayledgerOrder?.payledgerAmountMinor !== undefined
+            ? hostedPayledgerOrder.payledgerAmountMinor / 100
+            : hostedPayledgerOrder
+            ? formatMoney(hostedPayledgerOrder.totalUsd, 'BDT')
+            : null
+        }
+        receivingNumber={hostedPayledgerOrder?.payledgerReceivingNumber}
+        accountHolder={hostedPayledgerOrder?.payledgerAccountHolder}
+        accountType={hostedPayledgerOrder?.payledgerAccountType}
+        onCheckStatus={() => {
+          if (hostedPayledgerOrder) {
+            handleCheckOrderStatus(hostedPayledgerOrder.id);
+          }
+        }}
+        onPaymentVerified={(payload) => {
+          setHostedPayledgerOrder(null);
+          onOrderSettledRef.current?.({
+            status: 'CONFIRMED',
+            orderNumber: payload.order.orderNumber,
+            licenseKey: payload.licenseKey,
+          });
+          showNotice(
+            'success',
+            payload.licenseKey
+              ? `Payment confirmed for ${payload.order.orderNumber}! Active License Key: ${payload.licenseKey}`
+              : `Payment confirmed for ${payload.order.orderNumber}!`,
+          );
+          loadPortal();
+        }}
+        onClose={() => setHostedPayledgerOrder(null)}
       />
 
       <InvoiceModal

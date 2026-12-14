@@ -36,7 +36,7 @@ export const ReconciliationModal: React.FC<ReconciliationModalProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto print:max-h-none print:border-0 print:max-w-none print:p-0">
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
-            <BrandLogo variant="light" size="sm" label="Vektor Systems" />
+            <BrandLogo variant="light" size="sm" label="Dhroon Digital" />
             <div className="font-display text-sm font-semibold text-slate-900 mt-1.5">
               Revenue & Payment Reconciliation
             </div>

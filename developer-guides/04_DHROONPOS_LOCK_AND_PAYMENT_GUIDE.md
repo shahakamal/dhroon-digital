@@ -2,6 +2,15 @@
 
 এই গাইডটি আপনার **DhroonPOS (ক্যাফে ও রেস্টুরেন্ট)** অফলাইন ডেস্কটপ অ্যাপের জন্য সম্পূর্ণ ও সুরক্ষিত ইন্টিগ্রেশন ব্লুপ্রিন্ট।
 
+### কোন কোড কোথায় বসাবেন (File Placement Map — DhroonPOS প্রজেক্টে)
+নিচের কোডগুলো **Dhroon Digital ওয়েবসাইটে নয়**, বরং আপনার **DhroonPOS (Electron + React)** অ্যাপ প্রজেক্টে যোগ করবেন:
+1. **`electron/licensingBridge.ts`** তৈরি করুন (নিচের **ধাপ ৪**) → এরপর আপনার **`electron/main.ts`**-এ `app.whenReady()`-এর ভেতরে `registerDhroonLicensingIpc()` কল করুন।
+2. **`electron/preload.ts`**-এ `contextBridge.exposeInMainWorld('dhroonLicensing', { ... })` দিয়ে নিচের ৪টি IPC চ্যানেল (`dhroon:get-machine-id`, `dhroon:get-device-meta`, `dhroon:read-secure-state`, `dhroon:write-secure-state`) এক্সপোজ করুন।
+3. **`src/licensing/dhroonposLicenseGuard.ts`** তৈরি করুন (নিচের **ধাপ ৫**) — অন্য নতুন অ্যাপ হলে এখানে `prod_dhroonpos`-এর জায়গায় নিজের Product ID/Slug বসাবেন।
+4. **`src/components/DhroonPosShell.tsx`** তৈরি করুন (নিচের **ধাপ ৬**) → এরপর আপনার **`src/App.tsx`**-এ মূল POS অ্যাপটিকে `<DhroonPosShell><YourMainPosApp /></DhroonPosShell>` দিয়ে মুড়ে দিন।
+
+---
+
 ### নিরাপত্তা ও লাইসেন্স নিয়মসমূহ
 1. **অ্যাকাউন্ট ছাড়া কোনো এক্সেস নয় (Strict Account Gate):** ইউজার যদি `dhroon.digital`-এ অ্যাকাউন্ট খুলে লগইন না করে (বা বৈধ পেইড `VK-...` License ID না দেয়), তবে DhroonPOS শুরু থেকেই **Fail-Closed লক (`unlocked: false`, `accountRequired: true`, `lockApp: true`)** থাকবে।
 2. **অ্যাকাউন্ট + পিসি প্রতি ১ বার ১৪ দিনের ট্রায়াল (Anti-Bypass):**

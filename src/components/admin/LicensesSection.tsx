@@ -1,11 +1,19 @@
 import React, { useState } from 'react';
-import { Check, Copy, Link2, Lock, RotateCcw, Search } from 'lucide-react';
-import type { AdminPermission, DeviceTrialRecord, HardwareTolerance, License } from '../../types';
+import { Check, Copy, Download, KeyRound, Link2, Lock, Plus, RotateCcw, Search } from 'lucide-react';
+import type {
+  AdminPermission,
+  DeviceTrialRecord,
+  HardwareTolerance,
+  License,
+  SoftwareProduct,
+} from '../../types';
 import { ADMIN_UI } from './constants';
 
 interface LicensesSectionProps {
   licenses: License[];
   deviceTrials: DeviceTrialRecord[];
+  products: SoftwareProduct[];
+  primaryDomain?: string;
   hasPermission: (perm: AdminPermission) => boolean;
   expandedLicenseId: string | null;
   onToggleExpandedLicense: (licenseId: string | null) => void;
@@ -14,11 +22,23 @@ interface LicensesSectionProps {
   onChangeTolerance: (licenseId: string, tolerance: HardwareTolerance) => void;
   onDeactivateDevice: (licenseId: string, deviceId: string, deviceName: string) => void;
   onAppTrialControl: (trialId: string, action: 'LOCK' | 'UNLOCK', reason?: string, extendDays?: number) => void;
+  onGenerateBulkLicenses: (payload: {
+    productId: string;
+    packageId: string;
+    quantity: number;
+    deviceLimit: number;
+    validityDays: number;
+    hardwareChangeTolerance: HardwareTolerance;
+    targetEmail?: string;
+    note?: string;
+  }) => Promise<License[]>;
 }
 
 export const LicensesSection: React.FC<LicensesSectionProps> = ({
   licenses,
   deviceTrials,
+  products,
+  primaryDomain = 'dhroon.digital',
   hasPermission,
   expandedLicenseId,
   onToggleExpandedLicense,
@@ -27,17 +47,121 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
   onChangeTolerance,
   onDeactivateDevice,
   onAppTrialControl,
+  onGenerateBulkLicenses,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED'>('ALL');
+  const [trialSearch, setTrialSearch] = useState('');
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [lockReasonInputs, setLockReasonInputs] = useState<Record<string, string>>({});
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
+
+  const firstProduct = products[0];
+  const [showBulkForm, setShowBulkForm] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProductId, setBulkProductId] = useState(firstProduct?.id ?? '');
+  const [bulkPackageId, setBulkPackageId] = useState(firstProduct?.packages?.[0]?.id ?? '');
+  const [bulkQty, setBulkQty] = useState(5);
+  const [bulkDeviceLimit, setBulkDeviceLimit] = useState(firstProduct?.packages?.[0]?.deviceLimit ?? 1);
+  const [bulkValidityDays, setBulkValidityDays] = useState(365);
+  const [bulkTolerance, setBulkTolerance] = useState<HardwareTolerance>('MODERATE');
+  const [bulkTargetEmail, setBulkTargetEmail] = useState('');
+  const [bulkNote, setBulkNote] = useState('');
+  const [generatedBatch, setGeneratedBatch] = useState<License[]>([]);
+
   const canControlLicenses = hasPermission('licenses:control');
+  const cleanDomain = (primaryDomain || 'dhroon.digital').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+
+  const selectedBulkProduct = products.find((p) => p.id === bulkProductId) ?? products[0];
+  const selectedBulkPackages = selectedBulkProduct?.packages ?? [];
+
+  const handleBulkProductChange = (nextProductId: string) => {
+    setBulkProductId(nextProductId);
+    const prod = products.find((p) => p.id === nextProductId);
+    const firstPkg = prod?.packages?.[0];
+    if (firstPkg) {
+      setBulkPackageId(firstPkg.id);
+      setBulkDeviceLimit(firstPkg.deviceLimit);
+      setBulkValidityDays(
+        firstPkg.billingType === 'LIFETIME' ? 0 : firstPkg.billingCycle === 'MONTHLY' ? 30 : 365,
+      );
+    } else {
+      setBulkPackageId('');
+    }
+  };
+
+  const handleBulkPackageChange = (nextPackageId: string) => {
+    setBulkPackageId(nextPackageId);
+    const pkg = selectedBulkPackages.find((pk) => pk.id === nextPackageId);
+    if (pkg) {
+      setBulkDeviceLimit(pkg.deviceLimit);
+      setBulkValidityDays(
+        pkg.billingType === 'LIFETIME' ? 0 : pkg.billingCycle === 'MONTHLY' ? 30 : 365,
+      );
+    }
+  };
+
+  const handleBulkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBulkProduct) return;
+    setBulkBusy(true);
+    try {
+      const issued = await onGenerateBulkLicenses({
+        productId: selectedBulkProduct.id,
+        packageId: bulkPackageId || selectedBulkPackages[0]?.id || '',
+        quantity: bulkQty,
+        deviceLimit: bulkDeviceLimit,
+        validityDays: bulkValidityDays,
+        hardwareChangeTolerance: bulkTolerance,
+        targetEmail: bulkTargetEmail.trim() || undefined,
+        note: bulkNote.trim() || undefined,
+      });
+      setGeneratedBatch(issued);
+      setBulkTargetEmail('');
+      setBulkNote('');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const csvSafeCell = (raw: string | number | undefined): string => {
+    const str = String(raw ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
+  const handleDownloadBatchCsv = () => {
+    if (generatedBatch.length === 0) return;
+    const header = ['LicenseKey', 'TokenFingerprint', 'Product', 'DeviceLimit', 'Tolerance', 'Status'];
+    const rows = generatedBatch.map((l) =>
+      [
+        csvSafeCell(l.readableLicenseId),
+        csvSafeCell(l.tokenFingerprint),
+        csvSafeCell(l.productName),
+        csvSafeCell(l.deviceLimit),
+        csvSafeCell(l.hardwareChangeTolerance),
+        csvSafeCell(l.status),
+      ].join(','),
+    );
+    const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `dhroon-bulk-licenses-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const copyText = (val: string) => {
-    navigator.clipboard?.writeText(val);
-    setCopiedValue(val);
-    setTimeout(() => setCopiedValue(null), 1800);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(val)
+        .then(() => {
+          setCopiedValue(val);
+          setTimeout(() => setCopiedValue(null), 1800);
+        })
+        .catch(() => {});
+    }
   };
 
   const filteredLicenses = licenses.filter((lic) => {
@@ -68,19 +192,30 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
 
       {/* Quick Account-Gated App Connection Card */}
       <div className={`${ADMIN_UI.card} p-5 space-y-3`}>
-        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-          <Link2 className="w-4 h-4 text-[#1E40AF]" />
-          <span>Account-Gated Desktop App Connection (Anti-Bypass 14-Day Trial + License)</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <Link2 className="w-4 h-4 text-[#1E40AF]" />
+            <span>Account-Gated Desktop App Integration Endpoints</span>
+          </div>
+          {canControlLicenses && products.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowBulkForm((v) => !v)}
+              className={ADMIN_UI.btnPrimary}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{showBulkForm ? 'Close Bulk Generator' : 'Bulk / Promo License Generator'}</span>
+            </button>
+          )}
         </div>
         <p className="text-xs text-slate-500">
-          Desktop apps stay <strong>locked by default</strong> without a verified <code>dhroon.digital</code> account. Users sign in via <code>POST /api/v1/auth/login</code>, then call <code>POST /api/v1/app-client/check</code> to unlock <strong>one 14-day trial per account &amp; per PC</strong>, after which it locks again until paid.
+          Desktop apps stay <strong>locked by default</strong> without a verified <code>{cleanDomain}</code> account. Users sign in via <code>POST /api/v1/auth/login</code>, then call <code>POST /api/v1/app-client/check</code> to enforce trial windows and active paid licenses.
         </p>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
           {[
-            { label: 'Single API Endpoint (POST)', value: 'https://dhroon.digital/api/v1/app-client/check' },
-            { label: 'DhroonPOS Product ID', value: 'prod_dhroonpos' },
-            { label: 'Active Test License Key', value: 'VK-DHR-2026-TEST-1001' },
-            { label: 'Locked Test Machine ID', value: 'DHROONPOS-LOCKED-TEST' },
+            { label: 'App Client Check API (POST)', value: `https://${cleanDomain}/api/v1/app-client/check` },
+            { label: 'Account Login API (POST)', value: `https://${cleanDomain}/api/v1/auth/login` },
+            { label: 'Active Product ID', value: products[0]?.id ?? 'Add a product first' },
           ].map((item) => (
             <div key={item.label} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
               <div className="text-[11px] text-slate-500">{item.label}</div>
@@ -98,6 +233,161 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
             </div>
           ))}
         </div>
+
+        {showBulkForm && canControlLicenses && selectedBulkProduct && (
+          <form onSubmit={handleBulkSubmit} className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <KeyRound className="w-4 h-4 text-slate-700" />
+              <span>Generate Bulk / Partner / Promotional License Batch (1–50 Keys)</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Software Product</label>
+                <select
+                  value={selectedBulkProduct.id}
+                  onChange={(e) => handleBulkProductChange(e.target.value)}
+                  className={`${ADMIN_UI.select} w-full`}
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Base Package Tier</label>
+                <select
+                  value={bulkPackageId || selectedBulkPackages[0]?.id || ''}
+                  onChange={(e) => handleBulkPackageChange(e.target.value)}
+                  className={`${ADMIN_UI.select} w-full`}
+                >
+                  {selectedBulkPackages.map((pk) => (
+                    <option key={pk.id} value={pk.id}>
+                      {pk.name} ({pk.billingType})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Batch Quantity (1–50)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  required
+                  value={bulkQty}
+                  onChange={(e) => setBulkQty(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                  className={`${ADMIN_UI.input} font-mono`}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">PC Limit per Key</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  required
+                  value={bulkDeviceLimit}
+                  onChange={(e) => setBulkDeviceLimit(Math.max(1, Math.min(500, Number(e.target.value) || 1)))}
+                  className={`${ADMIN_UI.input} font-mono`}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Validity Days (0 = Lifetime)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  required
+                  value={bulkValidityDays}
+                  onChange={(e) => setBulkValidityDays(Math.max(0, Math.min(3650, Number(e.target.value) || 0)))}
+                  className={`${ADMIN_UI.input} font-mono`}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Hardware Tolerance</label>
+                <select
+                  value={bulkTolerance}
+                  onChange={(e) => setBulkTolerance(e.target.value as HardwareTolerance)}
+                  className={`${ADMIN_UI.select} w-full font-mono`}
+                >
+                  <option value="STRICT">STRICT</option>
+                  <option value="MODERATE">MODERATE</option>
+                  <option value="FLEXIBLE">FLEXIBLE</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Assign Customer Email (optional)</label>
+                <input
+                  type="email"
+                  value={bulkTargetEmail}
+                  onChange={(e) => setBulkTargetEmail(e.target.value)}
+                  placeholder="Leave blank for promo batch"
+                  className={ADMIN_UI.input}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Batch Note (optional)</label>
+                <input
+                  type="text"
+                  value={bulkNote}
+                  onChange={(e) => setBulkNote(e.target.value)}
+                  placeholder="e.g. Dhaka Reseller Lot #1"
+                  className={ADMIN_UI.input}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button type="submit" disabled={bulkBusy} className={ADMIN_UI.btnPrimary}>
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{bulkBusy ? 'Issuing Licenses...' : `Generate ${bulkQty} Active License${bulkQty > 1 ? 's' : ''}`}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {generatedBatch.length > 0 && (
+          <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-emerald-900">
+                Issued {generatedBatch.length} Active License Key{generatedBatch.length > 1 ? 's' : ''}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => copyText(generatedBatch.map((l) => l.readableLicenseId).join('\n'))}
+                  className={ADMIN_UI.btnSecondary}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedValue === generatedBatch.map((l) => l.readableLicenseId).join('\n') ? 'Copied All' : 'Copy All Keys'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadBatchCsv}
+                  className={ADMIN_UI.btnSecondary}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Batch CSV</span>
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-[11px]">
+              {generatedBatch.map((lic) => (
+                <div key={lic.id} className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded flex items-center justify-between gap-2">
+                  <span className="text-slate-900 font-semibold">{lic.readableLicenseId}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(lic.readableLicenseId)}
+                    className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                  >
+                    {copiedValue === lic.readableLicenseId ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className={`${ADMIN_UI.card} overflow-hidden`}>
@@ -210,15 +500,36 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
                               Suspend
                             </button>
                           )}
-                          {lic.status !== 'REVOKED' && (
-                            <button
-                              type="button"
-                              onClick={() => onLicenseState(lic.id, 'REVOKED')}
-                              className="text-red-700 font-medium hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              Revoke
-                            </button>
-                          )}
+                          {lic.status !== 'REVOKED' &&
+                            (confirmRevokeId === lic.id ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmRevokeId(null);
+                                    onLicenseState(lic.id, 'REVOKED');
+                                  }}
+                                  className="px-2 py-0.5 text-[11px] font-medium text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
+                                >
+                                  Confirm Revoke
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRevokeId(null)}
+                                  className="text-slate-600 hover:underline cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRevokeId(lic.id)}
+                                className="text-red-700 font-medium hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Revoke
+                              </button>
+                            ))}
                         </>
                       )}
                     </div>
@@ -323,13 +634,43 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
           </span>
         </div>
 
-        <div className={ADMIN_UI.dividerList}>
-          {deviceTrials.length === 0 ? (
-            <div className="p-8 text-center text-slate-500">
-              No individual desktop installations have checked in yet via POST /api/v1/app-client/check.
+        {deviceTrials.length > 0 && (
+          <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-200 text-xs">
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+              <input
+                type="text"
+                placeholder="Search machine ID, PC name, product, or account email..."
+                value={trialSearch}
+                onChange={(e) => setTrialSearch(e.target.value)}
+                className={`${ADMIN_UI.input} pl-8`}
+              />
             </div>
-          ) : (
-            deviceTrials.map((trial) => {
+          </div>
+        )}
+
+        <div className={ADMIN_UI.dividerList}>
+          {(() => {
+            const q = trialSearch.trim().toLowerCase();
+            const filteredTrials = q
+              ? deviceTrials.filter(
+                  (t) =>
+                    t.machineId.toLowerCase().includes(q) ||
+                    t.deviceName.toLowerCase().includes(q) ||
+                    t.productName.toLowerCase().includes(q) ||
+                    (t.accountEmail?.toLowerCase().includes(q) ?? false),
+                )
+              : deviceTrials;
+            if (filteredTrials.length === 0) {
+              return (
+                <div className="p-8 text-center text-slate-500">
+                  {deviceTrials.length === 0
+                    ? 'No individual desktop installations have checked in yet via POST /api/v1/app-client/check.'
+                    : 'No installed desktop machines match your search.'}
+                </div>
+              );
+            }
+            return filteredTrials.map((trial) => {
               const isLocked =
                 trial.forceLockedByAdmin ||
                 trial.status === 'LOCKED_BY_ADMIN' ||
@@ -378,9 +719,14 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
                         />
                         <button
                           type="button"
-                          onClick={() =>
-                            onAppTrialControl(trial.id, 'LOCK', customReason || undefined)
-                          }
+                          onClick={() => {
+                            onAppTrialControl(trial.id, 'LOCK', customReason || undefined);
+                            setLockReasonInputs((p) => {
+                              const next = { ...p };
+                              delete next[trial.id];
+                              return next;
+                            });
+                          }}
                           className={ADMIN_UI.btnDangerOutline}
                         >
                           Trigger Payment Popup (Lock)
@@ -400,8 +746,8 @@ export const LicensesSection: React.FC<LicensesSectionProps> = ({
                   </div>
                 </div>
               );
-            })
-          )}
+            });
+          })()}
         </div>
       </div>
     </div>

@@ -36,20 +36,18 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
           strokeWidth="1.5"
         />
         <path
-          d="M8.5 10.5L16 23.5L23.5 10.5"
+          d="M10 9H16.5C20.642 9 23.5 11.858 23.5 16C23.5 20.142 20.642 23 16.5 23H10V9Z"
           stroke="#FFFFFF"
-          strokeWidth="2.6"
-          strokeLinecap="round"
+          strokeWidth="2.5"
           strokeLinejoin="round"
         />
         <path
-          d="M12.5 10.5L16 16.5L19.5 10.5"
+          d="M13.5 13V19"
           stroke="#93C5FD"
           strokeWidth="2"
           strokeLinecap="round"
-          strokeLinejoin="round"
         />
-        <circle cx="16" cy="24" r="1.6" fill="#38BDF8" />
+        <circle cx="17.5" cy="16" r="1.75" fill="#38BDF8" />
       </svg>
       {label !== undefined && (
         <span

@@ -90,7 +90,7 @@ function buildProductCatalogSnippet(
   if (categoryLabel && categoryLabel !== 'ALL') {
     const firstTagline = list[0]?.tagline ? normalizeText(list[0].tagline) : '';
     const highlightedNames = names.length > 0 ? `${names.join(' & ')}` : `${categoryLabel} desktop tools`;
-    const lead = `Explore ${categoryLabel} Windows software (${highlightedNames})${priceSnippet} from Vektor Systems.`;
+    const lead = `Explore ${categoryLabel} Windows software (${highlightedNames})${priceSnippet} from Dhroon Digital.`;
     const tail = firstTagline.length > 0 && lead.length + firstTagline.length + 2 <= MAX_DESC_LENGTH
       ? firstTagline
       : trialSnippet;
@@ -103,16 +103,16 @@ function buildProductCatalogSnippet(
 
   const othersCount = list.length - names.length;
   const catalogList = othersCount > 0 ? `${names.join(', ')} + ${othersCount} more` : names.join(' & ');
-  const lead = `Run ${catalogList} on Windows${priceSnippet} with offline-ready Vektor Systems licenses.`;
+  const lead = `Run ${catalogList} on Windows${priceSnippet} with offline-ready Dhroon Digital licenses.`;
   return fitMetaDescription(lead, trialSnippet);
 }
 
 export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata {
   if (ctx.isSuperAdminSite) {
     return {
-      title: 'Super Admin Operations — Vektor Systems',
+      title: 'Super Admin Operations — Dhroon Digital',
       description: fitMetaDescription(
-        'Restricted Vektor Systems operations console for payment verification, license governance, release rollouts, and SHA-256 audit checks.',
+        'Restricted Dhroon Digital operations console for payment verification, license governance, release rollouts, and SHA-256 audit checks.',
       ),
       robots: 'noindex, nofollow',
       canonicalPath: '/superadmin',
@@ -121,9 +121,9 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
 
   if (ctx.route === 'PORTAL') {
     return {
-      title: 'Customer Portal — Vektor Systems',
+      title: 'Customer Portal — Dhroon Digital',
       description: fitMetaDescription(
-        'Manage active Vektor Systems Windows licenses, device activations, organization branch seats, and billing history in your portal.',
+        'Manage active Dhroon Digital Windows licenses, device activations, organization branch seats, and billing history in your portal.',
       ),
       robots: 'noindex, nofollow',
       canonicalPath: '/',
@@ -132,9 +132,9 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
 
   if (ctx.route === 'LOGIN') {
     return {
-      title: 'Sign In — Vektor Systems',
+      title: 'Sign In — Dhroon Digital',
       description: fitMetaDescription(
-        'Sign in or register with Vektor Systems to activate Windows desktop licenses, download signed builds, and manage team seats.',
+        'Sign in or register with Dhroon Digital to activate Windows desktop licenses, download signed builds, and manage team seats.',
       ),
       robots: 'noindex, nofollow',
       canonicalPath: '/',
@@ -147,7 +147,7 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
     const matching = ctx.products.filter((p) => p.category === activeCategory);
     if (matching.length > 0) {
       return {
-        title: `${activeCategory} Software — Vektor Systems`,
+        title: `${activeCategory} Software — Dhroon Digital`,
         description: buildProductCatalogSnippet(matching, ctx.currency, activeCategory),
         robots: 'index, follow',
         canonicalPath: '/',
@@ -159,7 +159,7 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
     const latest = ctx.releases[0];
     const lead = `Latest Windows release: ${latest.productName} v${latest.version} (${latest.stage.toLowerCase().replace('_', ' ')}). ${normalizeText(latest.releaseNotes)}`;
     return {
-      title: 'Latest Windows Releases — Vektor Systems',
+      title: 'Latest Windows Releases — Dhroon Digital',
       description: fitMetaDescription(
         lead,
         'Verify SHA-256 checksums and download signed desktop installers.',
@@ -172,9 +172,9 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
   if (ctx.storeSection === 'faq' && ctx.knowledgeBase.length > 0) {
     const topArticles = ctx.knowledgeBase.slice(0, 2);
     const topics = topArticles.map((kb) => normalizeText(kb.title)).join('; ');
-    const lead = `Vektor Systems Help & FAQ: ${topics}.`;
+    const lead = `Dhroon Digital Help & FAQ: ${topics}.`;
     return {
-      title: 'Help & Licensing FAQ — Vektor Systems',
+      title: 'Help & Licensing FAQ — Dhroon Digital',
       description: fitMetaDescription(
         lead,
         'Get guides on offline license activation, device resets, and organization transfers.',
@@ -190,7 +190,7 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
       14,
     );
     return {
-      title: 'Offline Licensing & Org Governance — Vektor Systems',
+      title: 'Offline Licensing & Org Governance — Dhroon Digital',
       description: fitMetaDescription(
         `Activate Windows software with up to ${graceDays} days offline grace protection and centralized CEO branch seat controls.`,
         'Order online or via verified bank transfer.',
@@ -201,7 +201,7 @@ export function generateSeoMetadata(ctx: SeoContextInput): GeneratedSeoMetadata 
   }
 
   return {
-    title: 'Vektor Systems — Desktop Software & Licensing Platform',
+    title: 'Dhroon Digital — Desktop Software & Licensing Platform',
     description: buildProductCatalogSnippet(ctx.products, ctx.currency),
     robots: 'index, follow',
     canonicalPath: '/',

@@ -12,10 +12,12 @@ import type {
   MaintenanceConfig,
   Order,
   Organization,
+  PaymentAccount,
   PublicBannerConfig,
   PublicUser,
   RefundRequest,
   SecurityAlert,
+  SmsDeliveryLog,
   SoftwareProduct,
   SoftwareRelease,
   SoftwareSubscription,
@@ -32,6 +34,7 @@ export interface StoredUser extends PublicUser {
 
 export interface StoredStaffAdmin extends StaffAdmin {
   passwordHash: string;
+  mfaSecret?: string;
 }
 
 export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
@@ -73,11 +76,14 @@ export interface PlatformState {
   maintenance: MaintenanceConfig;
   domainConfig: DomainConfig;
   publicBanner: PublicBannerConfig;
+  paymentAccounts: PaymentAccount[];
   coupons: DiscountCoupon[];
   taxConfig: TaxConfig;
   knowledgeBase: KnowledgeArticle[];
   securityAlerts: SecurityAlert[];
+  smsDeliveryLogs?: SmsDeliveryLog[];
   backupConfig: BackupConfig;
   sessionsByUser: Record<string, UserSessionRecord[]>;
   revokedSessionIds: string[];
+  processedWebhookEventIds: string[];
 }

@@ -1,6 +1,21 @@
 import React, { useState } from 'react';
-import { AlertTriangle, BookOpen, Download, Lock, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Check,
+  Copy,
+  Download,
+  ImagePlus,
+  Lock,
+  Play,
+  Plus,
+  RotateCcw,
+  Star,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { ADMIN_UI } from './constants';
+import { getYoutubeThumbnailUrl, parseYoutubeVideoId } from '../../utils/youtube';
 import type {
   AdminPermission,
   KnowledgeArticle,
@@ -22,6 +37,7 @@ interface CatalogReleasesTabProps {
     category: string;
     tagline: string;
     latestVersion: string;
+    youtubeUrl: string;
     trialEnabled: boolean;
     trialDays: number;
     pkgName: string;
@@ -36,6 +52,7 @@ interface CatalogReleasesTabProps {
       category: string;
       tagline: string;
       latestVersion: string;
+      youtubeUrl: string;
       trialEnabled: boolean;
       trialDays: number;
       pkgName: string;
@@ -84,6 +101,15 @@ interface CatalogReleasesTabProps {
   installerUploadStatus: Record<string, { type: 'success' | 'error'; text: string }>;
   onUploadInstaller: (product: SoftwareProduct, file: File) => void;
   onRemoveInstaller: (productId: string) => void;
+  onDeleteProduct: (productId: string) => void;
+  onDeletePackage: (packageId: string) => void;
+  youtubeUrlEdits: Record<string, string>;
+  onYoutubeUrlEditChange: (productId: string, url: string) => void;
+  mediaBusyProductId: string | null;
+  onSaveYoutubeUrl: (productId: string, urlOverride?: string) => void;
+  onUploadProductMedia: (productId: string, files: FileList, role: 'cover' | 'gallery') => void;
+  onSetCoverImage: (productId: string, imageUrl: string) => void;
+  onDeleteProductMedia: (productId: string, imageUrl: string) => void;
   newRelease: {
     productId: string;
     version: string;
@@ -107,6 +133,7 @@ interface CatalogReleasesTabProps {
   ) => void;
   onSimulateCrashSpike: (releaseId: string) => void;
   onRollbackRelease: (releaseId: string) => void;
+  onDeleteRelease: (releaseId: string) => void;
   kbForm: {
     title: string;
     category: KnowledgeArticle['category'];
@@ -158,12 +185,22 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
   installerUploadStatus,
   onUploadInstaller,
   onRemoveInstaller,
+  onDeleteProduct,
+  onDeletePackage,
+  youtubeUrlEdits,
+  onYoutubeUrlEditChange,
+  mediaBusyProductId,
+  onSaveYoutubeUrl,
+  onUploadProductMedia,
+  onSetCoverImage,
+  onDeleteProductMedia,
   newRelease,
   onNewReleaseChange,
   onPublishRelease,
   onUpdateRelease,
   onSimulateCrashSpike,
   onRollbackRelease,
+  onDeleteRelease,
   kbForm,
   onKbFormChange,
   onCreateKbArticle,
@@ -171,9 +208,32 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
   onDeleteKbArticle,
 }) => {
   const [subTab, setSubTab] = useState<'PRODUCTS' | 'RELEASES' | 'KNOWLEDGE'>('PRODUCTS');
+  const [confirmDelete, setConfirmDelete] = useState<{
+    type: 'product' | 'installer' | 'package' | 'release' | 'kb';
+    id: string;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const canManageCatalog = hasPermission('catalog:manage');
   const canPublishReleases = hasPermission('releases:publish');
   const canManageKb = hasPermission('support:manage') || canManageCatalog;
+
+  const copyToken = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(value);
+      setTimeout(() => setCopiedKey((prev) => (prev === value ? null : prev)), 1500);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  const formatMbSize = (mb: number) =>
+    mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb} MB`;
+
+  const formatFileBytes = (bytes: number) => {
+    const mb = bytes / (1024 * 1024);
+    return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(2)} MB`;
+  };
 
   const crashAlertCount = releases.filter(
     (r) => r.stage !== 'ROLLED_BACK' && (r.errorRatePercent >= 1.5 || r.crashCount >= 10),
@@ -242,7 +302,7 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                   <input
                     type="text"
                     required
-                    placeholder="Product Name (e.g. Vektor Payroll)"
+                    placeholder="Product Name (e.g. Dhroon Payroll)"
                     value={newProductForm.name}
                     onChange={(e) => onNewProductFormChange((p) => ({ ...p, name: e.target.value }))}
                     className={ADMIN_UI.input}
@@ -264,14 +324,23 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                     className={`${ADMIN_UI.input} font-mono`}
                   />
                 </div>
-                <input
-                  type="text"
-                  required
-                  placeholder="Short product description / tagline"
-                  value={newProductForm.tagline}
-                  onChange={(e) => onNewProductFormChange((p) => ({ ...p, tagline: e.target.value }))}
-                  className={ADMIN_UI.input}
-                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Short product description / tagline"
+                    value={newProductForm.tagline}
+                    onChange={(e) => onNewProductFormChange((p) => ({ ...p, tagline: e.target.value }))}
+                    className={ADMIN_UI.input}
+                  />
+                  <input
+                    type="url"
+                    placeholder="YouTube Demo Video Link (Optional)"
+                    value={newProductForm.youtubeUrl}
+                    onChange={(e) => onNewProductFormChange((p) => ({ ...p, youtubeUrl: e.target.value }))}
+                    className={ADMIN_UI.input}
+                  />
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center pt-3 border-t border-slate-200">
                   <input
@@ -300,7 +369,7 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                     type="number"
                     min={1}
                     required
-                    placeholder="Price USD"
+                    placeholder="Price (USDT)"
                     value={newProductForm.priceUsd}
                     onChange={(e) => onNewProductFormChange((p) => ({ ...p, priceUsd: Number(e.target.value) }))}
                     className={`${ADMIN_UI.input} font-mono`}
@@ -333,8 +402,8 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                     <Upload className="w-3.5 h-3.5 text-slate-700" />
                     <span>
                       {newProductFile
-                        ? `Selected: ${newProductFile.name} (${(newProductFile.size / (1024 * 1024)).toFixed(2)} MB)`
-                        : 'Attach Installer File (Optional: .exe / .msi / .zip / .rar)'}
+                        ? `Selected: ${newProductFile.name} (${formatFileBytes(newProductFile.size)})`
+                        : 'Attach Installer File up to 10 GB (Optional: .exe / .msi / .zip / .rar)'}
                     </span>
                     <input
                       id="new-product-installer-file"
@@ -404,6 +473,36 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                     <div className="text-slate-500 mt-0.5 tabular-nums">
                       {prod.category} · <span className="font-mono">v{prod.latestVersion}</span> · {prod.packages.length} plan{prod.packages.length === 1 ? '' : 's'}
                     </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => copyToken(prod.id)}
+                        title="Copy Product ID"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-mono cursor-pointer transition-colors"
+                      >
+                        <span className="font-sans text-slate-500">ID:</span>
+                        <span className="font-semibold text-slate-900">{prod.id}</span>
+                        {copiedKey === prod.id ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-slate-400" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyToken(prod.slug)}
+                        title="Copy Product Slug"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-mono cursor-pointer transition-colors"
+                      >
+                        <span className="font-sans text-slate-500">Slug:</span>
+                        <span className="font-semibold text-slate-900">{prod.slug}</span>
+                        {copiedKey === prod.slug ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-slate-400" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                   {canManageCatalog && (
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -450,12 +549,42 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                       >
                         {newPkgProductId === prod.id ? 'Close' : '+ Add Package'}
                       </button>
+                      {confirmDelete?.type === 'product' && confirmDelete.id === prod.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDelete(null);
+                              onDeleteProduct(prod.id);
+                            }}
+                            className={ADMIN_UI.btnDangerSolid}
+                          >
+                            Confirm Delete App
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(null)}
+                            className={ADMIN_UI.btnSecondary}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete({ type: 'product', id: prod.id })}
+                          className={ADMIN_UI.btnDangerOutline}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete App</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
 
                 {newPkgProductId === prod.id && canManageCatalog && (
-                  <form onSubmit={(e) => onAddPackage(e, prod.id)} className="px-6 py-4 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-center">
+                  <form onSubmit={(e) => onAddPackage(e, prod.id)} className="px-6 py-4 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-7 gap-2.5 items-center">
                     <input
                       type="text"
                       required
@@ -482,7 +611,7 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                       type="number"
                       min={1}
                       required
-                      placeholder="$ Price"
+                      placeholder="Price (USDT)"
                       value={newPkgForm.priceUsd}
                       onChange={(e) => onNewPkgFormChange((p) => ({ ...p, priceUsd: Number(e.target.value) }))}
                       className={`${ADMIN_UI.input} font-mono`}
@@ -494,6 +623,16 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                       placeholder="PCs"
                       value={newPkgForm.deviceLimit}
                       onChange={(e) => onNewPkgFormChange((p) => ({ ...p, deviceLimit: Number(e.target.value) }))}
+                      className={`${ADMIN_UI.input} font-mono`}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      placeholder="Grace (d)"
+                      aria-label="Offline grace days"
+                      value={newPkgForm.offlineGraceDays}
+                      onChange={(e) => onNewPkgFormChange((p) => ({ ...p, offlineGraceDays: Number(e.target.value) }))}
                       className={`${ADMIN_UI.input} font-mono`}
                     />
                     <button type="submit" className={ADMIN_UI.btnPrimary}>
@@ -516,10 +655,10 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                       </div>
                       <div className="font-mono text-[11px] text-slate-500 truncate tabular-nums">
                         {prod.installerFileName
-                          ? `${prod.installerSizeMb} MB · SHA-256: ${prod.installerSha256.slice(0, 16)}... · Uploaded ${
+                          ? `${formatMbSize(prod.installerSizeMb)} · SHA-256: ${(prod.installerSha256 ?? '').slice(0, 16)}... · Uploaded ${
                               prod.installerUploadedAt ? new Date(prod.installerUploadedAt).toLocaleDateString() : ''
                             }`
-                          : 'Allowed: .exe, .msi, .zip, .rar, .7z, .dmg, .pkg, .deb, .apk (up to 250 MB)'}
+                          : 'Allowed: .exe, .msi, .zip, .rar, .7z, .dmg, .pkg, .deb, .apk, .iso (up to 10 GB)'}
                       </div>
                     </div>
 
@@ -571,16 +710,38 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                               className="sr-only"
                             />
                           </label>
-                          {prod.installerFileName && (
-                            <button
-                              type="button"
-                              onClick={() => onRemoveInstaller(prod.id)}
-                              className={ADMIN_UI.btnDangerOutline}
-                              aria-label={`Remove uploaded file for ${prod.name}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          {prod.installerFileName &&
+                            (confirmDelete?.type === 'installer' && confirmDelete.id === prod.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDelete(null);
+                                    onRemoveInstaller(prod.id);
+                                  }}
+                                  className={ADMIN_UI.btnDangerSolid}
+                                >
+                                  Confirm Delete File
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDelete(null)}
+                                  className={ADMIN_UI.btnSecondary}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDelete({ type: 'installer', id: prod.id })}
+                                className={ADMIN_UI.btnDangerOutline}
+                                aria-label={`Delete uploaded file for ${prod.name}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete File</span>
+                              </button>
+                            ))}
                         </>
                       )}
                     </div>
@@ -606,6 +767,193 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                   )}
                 </div>
 
+                {/* Photos & YouTube Demo Video */}
+                <div className="px-6 py-4 bg-white border-b border-slate-200 space-y-3">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        Showcase Photos &amp; YouTube Demo Video
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        {parseYoutubeVideoId(prod.youtubeUrl)
+                          ? 'YouTube video linked'
+                          : 'No YouTube video linked yet'}{' '}
+                        ·{' '}
+                        {(() => {
+                          const extraCount = (prod.galleryImages ?? []).filter((u) => u !== prod.imageUrl).length;
+                          const totalPhotos = 1 + extraCount;
+                          return `${totalPhotos} total photo${totalPhotos === 1 ? '' : 's'}`;
+                        })()}
+                      </div>
+                    </div>
+
+                    {canManageCatalog && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          htmlFor={`media-cover-${prod.id}`}
+                          className={`${ADMIN_UI.btnSecondary} ${
+                            mediaBusyProductId === prod.id ? 'opacity-60 cursor-wait' : ''
+                          }`}
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>Change Main Cover</span>
+                          <input
+                            id={`media-cover-${prod.id}`}
+                            type="file"
+                            disabled={mediaBusyProductId === prod.id}
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={(e) => {
+                              if (e.target.files && e.target.files.length > 0) {
+                                onUploadProductMedia(prod.id, e.target.files, 'cover');
+                              }
+                              e.target.value = '';
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                        <label
+                          htmlFor={`media-gallery-${prod.id}`}
+                          className={`${ADMIN_UI.btnPrimary} ${
+                            mediaBusyProductId === prod.id ? 'opacity-60 cursor-wait' : ''
+                          }`}
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>Add Gallery Photos</span>
+                          <input
+                            id={`media-gallery-${prod.id}`}
+                            type="file"
+                            multiple
+                            disabled={mediaBusyProductId === prod.id}
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={(e) => {
+                              if (e.target.files && e.target.files.length > 0) {
+                                onUploadProductMedia(prod.id, e.target.files, 'gallery');
+                              }
+                              e.target.value = '';
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* YouTube Link Input */}
+                  {canManageCatalog && (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <div className="relative flex-1 flex items-center">
+                        <Play className="w-3.5 h-3.5 text-red-600 absolute left-3 pointer-events-none" />
+                        <input
+                          type="url"
+                          aria-label={`YouTube video URL for ${prod.name}`}
+                          placeholder="Paste YouTube video link (e.g. https://www.youtube.com/watch?v=... or youtu.be/...)"
+                          value={youtubeUrlEdits[prod.id] ?? prod.youtubeUrl ?? ''}
+                          onChange={(e) => onYoutubeUrlEditChange(prod.id, e.target.value)}
+                          className={`${ADMIN_UI.input} pl-8 font-mono`}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={mediaBusyProductId === prod.id}
+                        onClick={() => onSaveYoutubeUrl(prod.id)}
+                        className={ADMIN_UI.btnSecondary}
+                      >
+                        Save Video
+                      </button>
+                      {prod.youtubeUrl && (
+                        <button
+                          type="button"
+                          disabled={mediaBusyProductId === prod.id}
+                          onClick={() => {
+                            onYoutubeUrlEditChange(prod.id, '');
+                            onSaveYoutubeUrl(prod.id, '');
+                          }}
+                          className={ADMIN_UI.btnDangerOutline}
+                        >
+                          Remove Video
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Photo + Video Thumbnails Preview */}
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    {prod.youtubeUrl && getYoutubeThumbnailUrl(prod.youtubeUrl) && (
+                      <div className="w-32 border border-slate-200 rounded-lg overflow-hidden bg-slate-900">
+                        <div className="relative aspect-[16/10]">
+                          <img
+                            src={getYoutubeThumbnailUrl(prod.youtubeUrl)!}
+                            alt={`${prod.name} YouTube preview`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover opacity-85"
+                          />
+                          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/25 text-white">
+                            <Play className="w-4 h-4 fill-white" />
+                          </div>
+                        </div>
+                        <div className="px-2 py-1 bg-slate-50 text-[10px] font-medium text-slate-700 truncate">
+                          YouTube Video
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Main Cover Card */}
+                    <div className="w-32 border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
+                      <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                        <img
+                          src={prod.imageUrl}
+                          alt={`${prod.name} cover`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="px-2 py-1 flex items-center justify-between gap-1 text-[10px] text-slate-700 font-medium">
+                        <span className="truncate">Main Cover</span>
+                        <Star className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />
+                      </div>
+                    </div>
+
+                    {/* Additional Gallery Photos */}
+                    {(prod.galleryImages ?? [])
+                      .filter((imgUrl) => imgUrl !== prod.imageUrl)
+                      .map((imgUrl, idx) => (
+                      <div
+                        key={imgUrl}
+                        className="w-32 border border-slate-200 rounded-lg overflow-hidden bg-white"
+                      >
+                        <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                          <img
+                            src={imgUrl}
+                            alt={`${prod.name} photo ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        {canManageCatalog && (
+                          <div className="px-1.5 py-1 flex items-center justify-between gap-1 bg-slate-50 border-t border-slate-200">
+                            <button
+                              type="button"
+                              disabled={mediaBusyProductId === prod.id || prod.imageUrl === imgUrl}
+                              onClick={() => onSetCoverImage(prod.id, imgUrl)}
+                              className="text-[10px] font-medium text-slate-700 hover:text-slate-900 disabled:opacity-40 cursor-pointer"
+                            >
+                              {prod.imageUrl === imgUrl ? 'Cover' : 'Set Cover'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={mediaBusyProductId === prod.id}
+                              onClick={() => onDeleteProductMedia(prod.id, imgUrl)}
+                              className="text-[10px] font-medium text-red-700 hover:underline cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Package Rows */}
                 <div className={ADMIN_UI.dividerList}>
                   {prod.packages.map((pkg) => {
@@ -622,9 +970,11 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
                           <label className="flex items-center gap-1.5 text-slate-500">
-                            <span>USD $</span>
+                            <span>USDT</span>
                             <input
                               type="number"
+                              min={1}
+                              step="any"
                               disabled={!canManageCatalog}
                               value={edit.priceUsd}
                               onChange={(e) =>
@@ -640,6 +990,7 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                             <span>PCs</span>
                             <input
                               type="number"
+                              min={1}
                               disabled={!canManageCatalog}
                               value={edit.deviceLimit}
                               onChange={(e) =>
@@ -655,6 +1006,7 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                             <span>Grace(d)</span>
                             <input
                               type="number"
+                              min={0}
                               disabled={!canManageCatalog}
                               value={edit.offlineGraceDays}
                               onChange={(e) =>
@@ -667,13 +1019,47 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                             />
                           </label>
                           {canManageCatalog && (
-                            <button
-                              type="button"
-                              onClick={() => onSavePackage(pkg.id)}
-                              className={ADMIN_UI.btnPrimary}
-                            >
-                              Save
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onSavePackage(pkg.id)}
+                                className={ADMIN_UI.btnPrimary}
+                              >
+                                Save
+                              </button>
+                              {prod.packages.length > 1 &&
+                                (confirmDelete?.type === 'package' && confirmDelete.id === pkg.id ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmDelete(null);
+                                        onDeletePackage(pkg.id);
+                                      }}
+                                      className={ADMIN_UI.btnDangerSolid}
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDelete(null)}
+                                      className={ADMIN_UI.btnSecondary}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDelete({ type: 'package', id: pkg.id })}
+                                    className={ADMIN_UI.btnDangerOutline}
+                                    aria-label={`Delete package ${pkg.name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete</span>
+                                  </button>
+                                ))}
+                            </>
                           )}
                         </div>
                       </div>
@@ -751,6 +1137,7 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                 </select>
                 <button
                   type="submit"
+                  disabled={products.length === 0 || !newRelease.productId}
                   className={ADMIN_UI.btnPrimary}
                 >
                   Publish Build
@@ -850,6 +1237,37 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                               <span>One-Click Rollback</span>
                             </button>
                           </>
+                        )}
+                        {confirmDelete?.type === 'release' && confirmDelete.id === rel.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDelete(null);
+                                onDeleteRelease(rel.id);
+                              }}
+                              className={ADMIN_UI.btnDangerSolid}
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className={ADMIN_UI.btnSecondary}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete({ type: 'release', id: rel.id })}
+                            className={ADMIN_UI.btnDangerOutline}
+                            aria-label={`Delete release ${rel.productName} v${rel.version}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
                         )}
                       </div>
                     )}
@@ -956,14 +1374,36 @@ export const CatalogReleasesTab: React.FC<CatalogReleasesTabProps> = ({
                       >
                         {kb.published ? 'Unpublish' : 'Publish'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteKbArticle(kb.id)}
-                        className="text-red-700 hover:text-red-800 cursor-pointer"
-                        aria-label={`Delete ${kb.title}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDelete?.type === 'kb' && confirmDelete.id === kb.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDelete(null);
+                              onDeleteKbArticle(kb.id);
+                            }}
+                            className={ADMIN_UI.btnDangerSolid}
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(null)}
+                            className={ADMIN_UI.btnSecondary}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete({ type: 'kb', id: kb.id })}
+                          className="text-red-700 hover:text-red-800 cursor-pointer"
+                          aria-label={`Delete ${kb.title}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

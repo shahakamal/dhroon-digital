@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, FileText } from 'lucide-react';
+import { Download, ExternalLink, FileText, RefreshCw } from 'lucide-react';
 import { formatMoney, type CurrencyCode } from '../../utils/currency';
 import type { Order, RefundRequest, SoftwareProduct, SoftwareSubscription } from '../../types';
 
@@ -11,6 +11,9 @@ interface SubscriptionsOrdersTabProps {
   currency: CurrencyCode;
   onToggleAutoRenew: (subId: string) => void;
   onPlanChange: (subId: string, targetPackageId: string) => void;
+  onCheckOrderStatus: (orderId: string) => void;
+  onOpenPayledgerModal: (order: Order) => void;
+  onOpenPayledgerPopup: (order: Order) => void;
   onSelectInvoice: (order: Order) => void;
   onOpenRefundModal: (order: Order) => void;
 }
@@ -23,6 +26,9 @@ export const SubscriptionsOrdersTab: React.FC<SubscriptionsOrdersTabProps> = ({
   currency,
   onToggleAutoRenew,
   onPlanChange,
+  onCheckOrderStatus,
+  onOpenPayledgerModal,
+  onOpenPayledgerPopup,
   onSelectInvoice,
   onOpenRefundModal,
 }) => {
@@ -104,10 +110,9 @@ export const SubscriptionsOrdersTab: React.FC<SubscriptionsOrdersTabProps> = ({
                     {prod && sub.status === 'ACTIVE' && (
                       <select
                         aria-label={`Change plan for ${sub.productName}`}
-                        defaultValue=""
+                        value=""
                         onChange={(e) => {
                           if (e.target.value) onPlanChange(sub.id, e.target.value);
-                          e.target.value = '';
                         }}
                         className="px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
                       >
@@ -164,17 +169,75 @@ export const SubscriptionsOrdersTab: React.FC<SubscriptionsOrdersTabProps> = ({
                   </div>
                   <div className="text-[#64748B] mt-0.5">
                     {ord.paymentMethod}
+                    {ord.paymentAccountLabel ? ` · ${ord.paymentAccountLabel}` : ''}
+                    {ord.payledgerInvoiceRef || ord.payledgerInvoiceId
+                      ? ` · Invoice: ${ord.payledgerInvoiceRef || ord.payledgerInvoiceId}`
+                      : ''}
+                    {ord.status === 'PENDING_VERIFICATION' && ord.payledgerReceivingNumber
+                      ? ` · Send to: ${ord.payledgerReceivingNumber}`
+                      : ''}
+                    {ord.payledgerTxId ? ` · Tx: ${ord.payledgerTxId}` : ''}
                     {ord.bankReference ? ` · Ref: ${ord.bankReference}` : ''}
                     {ord.discountCode ? ` · Promo: ${ord.discountCode}` : ''}
                     {ord.taxUsd && ord.taxUsd > 0
                       ? ` · ${ord.taxLabel ?? 'Tax'}: ${formatMoney(ord.taxUsd, currency)}`
                       : ''}
                   </div>
+                  {ord.payledgerRejectionReason && (
+                    <div className="text-[#DC2626] mt-0.5">{ord.payledgerRejectionReason}</div>
+                  )}
                 </div>
-                <div className="flex items-center gap-4">
-                  <span className="font-mono text-sm font-semibold tabular-nums">
-                    {formatMoney(ord.totalUsd, currency)}
-                  </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-right">
+                    <span className="font-mono text-sm font-semibold tabular-nums">
+                      {formatMoney(ord.totalUsd, currency)}
+                    </span>
+                    {ord.displayTotal !== undefined &&
+                      ord.displayCurrency &&
+                      ord.displayCurrency !== currency && (
+                        <div className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                          Charged: {ord.displayCurrencySymbol ?? ''}
+                          {ord.displayTotal.toLocaleString('en-US', {
+                            minimumFractionDigits: 0,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          {ord.displayCurrency}
+                        </div>
+                      )}
+                  </div>
+                  {ord.status === 'PENDING_VERIFICATION' &&
+                    (ord.paymentMethod === 'PAYLEDGER' || ord.paymentMethod === 'DIRECT_MERCHANT') &&
+                    ((ord.payledgerCheckoutUrl && /^https:\/\//i.test(ord.payledgerCheckoutUrl)) ||
+                      Boolean(ord.payledgerInvoiceRef || ord.payledgerInvoiceId)) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPayledgerPopup(ord)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-white bg-[#D81167] rounded-md font-medium hover:bg-[#B90D56] cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Pay Now</span>
+                      </button>
+                    )}
+                  {ord.status === 'PENDING_VERIFICATION' &&
+                    (ord.paymentMethod === 'PAYLEDGER' || ord.paymentMethod === 'DIRECT_MERCHANT') && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPayledgerModal(ord)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-white bg-[#0F172A] rounded-md font-medium hover:bg-slate-800 cursor-pointer"
+                      >
+                        <span>Submit TrxID</span>
+                      </button>
+                    )}
+                  {ord.status === 'PENDING_VERIFICATION' && (
+                    <button
+                      type="button"
+                      onClick={() => onCheckOrderStatus(ord.id)}
+                      className="inline-flex items-center gap-1 text-[#1E40AF] font-medium hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Check Status</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onSelectInvoice(ord)}
@@ -183,15 +246,36 @@ export const SubscriptionsOrdersTab: React.FC<SubscriptionsOrdersTabProps> = ({
                     <FileText className="w-3.5 h-3.5" />
                     <span>Invoice</span>
                   </button>
-                  {ord.status === 'CONFIRMED' && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenRefundModal(ord)}
-                      className="text-[#1E40AF] font-medium hover:underline"
-                    >
-                      Request Refund
-                    </button>
-                  )}
+                  {ord.status === 'CONFIRMED' &&
+                    (() => {
+                      const orderSubs = subscriptions.filter((s) =>
+                        s.id.startsWith('sub_ord_')
+                          ? s.id.startsWith(`sub_${ord.id}_`)
+                          : s.accountId === ord.accountId &&
+                            ord.items.some(
+                              (it) =>
+                                it.productId === s.productId &&
+                                it.packageId === s.packageId &&
+                                it.commercialSnapshot.capturedAt === s.purchasedSnapshot.capturedAt,
+                            ),
+                      );
+                      const hasRefundableSub = orderSubs.some(
+                        (s) =>
+                          s.status !== 'REFUNDED' &&
+                          !refunds.some(
+                            (r) => r.orderId === ord.id && r.subscriptionId === s.id && r.status !== 'REJECTED',
+                          ),
+                      );
+                      return hasRefundableSub ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenRefundModal(ord)}
+                          className="text-[#1E40AF] font-medium hover:underline"
+                        >
+                          Request Refund
+                        </button>
+                      ) : null;
+                    })()}
                 </div>
               </div>
             ))}

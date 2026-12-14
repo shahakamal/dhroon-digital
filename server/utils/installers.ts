@@ -5,7 +5,7 @@ import type { SoftwareProduct, SoftwareRelease } from '../../src/types';
 
 export const INSTALLERS_DIR = path.resolve(process.cwd(), 'data', 'installers');
 export const INSTALLERS_TMP_DIR = path.resolve(INSTALLERS_DIR, '.tmp');
-export const MAX_INSTALLER_BYTES = 250 * 1024 * 1024;
+export const MAX_INSTALLER_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
 export const ALLOWED_INSTALLER_EXTENSIONS = [
   '.tar.gz',
   '.msixbundle',
@@ -98,14 +98,15 @@ export interface PendingChunkUpload {
   totalChunks: number;
   receivedChunks: Set<number>;
   createdAtMs: number;
+  lastActivityMs: number;
 }
 
 export const pendingChunkUploads = new Map<string, PendingChunkUpload>();
 
 export function cleanupExpiredChunkUploads(): void {
-  const cutoff = Date.now() - 60 * 60_000;
+  const cutoff = Date.now() - 6 * 60 * 60_000; // 6 hours inactivity window for multi-GB uploads
   for (const [id, session] of pendingChunkUploads.entries()) {
-    if (session.createdAtMs < cutoff) {
+    if (session.lastActivityMs < cutoff) {
       pendingChunkUploads.delete(id);
       const dir = resolveSafeUploadSessionDir(id);
       if (dir && fs.existsSync(dir)) {

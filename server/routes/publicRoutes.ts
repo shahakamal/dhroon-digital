@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { Router } from 'express';
+import express, { Router } from 'express';
 import fs from 'fs';
-import type { AccountRecoveryRequest, DeviceTrialRecord } from '../../src/types';
+import type { AccountRecoveryRequest, DeviceTrialRecord, RecoveryAttachment } from '../../src/types';
 import {
   createRateLimiter,
   getBearerToken,
@@ -9,6 +9,8 @@ import {
   publicActionRateLimiter,
 } from '../middleware/auth';
 import { buildAppEnforcementPayload, detectRequestSurface } from '../services/entitlements';
+import { normalizeMobileNumber, verifyMobileVerificationProof } from '../services/mobileOtp';
+import { getPayledgerPublicStatus } from '../services/payledger';
 import {
   appendAuditLog,
   generateId,
@@ -22,6 +24,17 @@ import {
   sanitizePublicProduct,
   sanitizePublicRelease,
 } from '../utils/installers';
+import { getMimeForMediaFile, resolveSafeMediaPath } from '../utils/media';
+import {
+  detectRecoveryFileType,
+  MAX_RECOVERY_FILES_PER_REQUEST,
+  MAX_RECOVERY_FILE_BYTES,
+  RECOVERY_ATTACHMENTS_DIR,
+  resolveSafeRecoveryAttachmentPath,
+  sanitizeAttachmentDisplayName,
+  signRecoveryAttachmentProof,
+  verifyRecoveryAttachmentProof,
+} from '../utils/recoveryAttachments';
 
 export const publicRoutes = Router();
 
@@ -86,8 +99,16 @@ publicRoutes.get('/api/v1/health', (_req, res) => {
 publicRoutes.get('/api/v1/public/bootstrap', (req, res) => {
   const state = getState();
   const requestSurface = detectRequestSurface(req, state.domainConfig.superAdminDomain);
-  const demoPersonasEnabled =
-    process.env.NODE_ENV !== 'production' || process.env.ENABLE_DEMO_PERSONAS === 'true';
+  const nowMs = Date.now();
+  const startMs = state.publicBanner.startsAt ? Date.parse(state.publicBanner.startsAt) : NaN;
+  const endMs = state.publicBanner.endsAt ? Date.parse(state.publicBanner.endsAt) : NaN;
+  const withinSchedule =
+    (Number.isNaN(startMs) || nowMs >= startMs) && (Number.isNaN(endMs) || nowMs <= endMs);
+  const effectiveBanner = {
+    ...state.publicBanner,
+    enabled: Boolean(state.publicBanner.enabled && state.publicBanner.message && withinSchedule),
+  };
+
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     products: state.products.map(sanitizePublicProduct),
@@ -96,11 +117,12 @@ publicRoutes.get('/api/v1/public/bootstrap', (req, res) => {
       .map(sanitizePublicRelease),
     maintenance: state.maintenance,
     domainConfig: state.domainConfig,
-    publicBanner: state.publicBanner,
+    publicBanner: effectiveBanner,
+    paymentAccounts: state.paymentAccounts.filter((a) => a.active),
+    payledger: getPayledgerPublicStatus(),
     taxConfig: state.taxConfig,
     knowledgeBase: state.knowledgeBase.filter((k) => k.published),
     requestSurface,
-    demoPersonasEnabled,
   });
 });
 
@@ -127,6 +149,20 @@ publicRoutes.get('/api/v1/public/products/:productId/download', (req, res) => {
   res.download(safePath, product.installerFileName);
 });
 
+publicRoutes.get('/api/v1/public/media/:fileName', (req, res) => {
+  const rawName = String(req.params.fileName || '').trim();
+  const safePath = resolveSafeMediaPath(rawName);
+  if (!safePath || !fs.existsSync(safePath)) {
+    res.status(404).json({ error: 'Media file not found.' });
+    return;
+  }
+  const mime = getMimeForMediaFile(rawName);
+  res.setHeader('Content-Type', mime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(safePath);
+});
+
 publicRoutes.post('/api/v1/coupons/validate', publicActionRateLimiter, (req, res) => {
   const state = getState();
   const { code } = req.body as { code?: unknown };
@@ -151,35 +187,172 @@ publicRoutes.post('/api/v1/coupons/validate', publicActionRateLimiter, (req, res
   });
 });
 
+publicRoutes.post(
+  '/api/v1/public/account-recovery/attachments',
+  publicActionRateLimiter,
+  express.raw({ type: '*/*', limit: '11mb' }),
+  (req, res) => {
+    const rawMobile = typeof req.headers['x-mobile'] === 'string' ? req.headers['x-mobile'] : '';
+    const verificationToken =
+      typeof req.headers['x-mobile-verification-token'] === 'string'
+        ? req.headers['x-mobile-verification-token']
+        : '';
+    const normalizedMobile = normalizeMobileNumber(rawMobile);
+    if (
+      !normalizedMobile ||
+      !verifyMobileVerificationProof(verificationToken, normalizedMobile, 'ACCOUNT_RECOVERY')
+    ) {
+      res.status(401).json({
+        error: 'Verify your mobile number via OTP before uploading recovery documents.',
+      });
+      return;
+    }
+
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Uploaded file is empty.' });
+      return;
+    }
+    if (req.body.length > MAX_RECOVERY_FILE_BYTES) {
+      res.status(400).json({ error: 'Each file must be 10 MB or smaller.' });
+      return;
+    }
+
+    const detected = detectRecoveryFileType(req.body);
+    if (!detected) {
+      res.status(400).json({
+        error: 'Unsupported file format. Only PNG, JPG, and PDF files are allowed.',
+      });
+      return;
+    }
+
+    const rawHeaderName =
+      typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : undefined;
+    const fileName = sanitizeAttachmentDisplayName(rawHeaderName, detected.ext);
+
+    if (!fs.existsSync(RECOVERY_ATTACHMENTS_DIR)) {
+      fs.mkdirSync(RECOVERY_ATTACHMENTS_DIR, { recursive: true });
+    }
+    const id = generateId('att');
+    const storedName = `${id}-${Date.now()}-${crypto.randomBytes(5).toString('hex')}${detected.ext}`;
+    const safePath = resolveSafeRecoveryAttachmentPath(storedName);
+    if (!safePath) {
+      res.status(400).json({ error: 'Invalid storage path.' });
+      return;
+    }
+
+    fs.writeFileSync(safePath, req.body);
+
+    const attachment: RecoveryAttachment = {
+      id,
+      fileName,
+      storedName,
+      mimeType: detected.mime,
+      sizeBytes: req.body.length,
+      uploadedAt: new Date().toISOString(),
+    };
+    const attachmentToken = signRecoveryAttachmentProof(normalizedMobile, attachment);
+    res.status(201).json({ attachmentToken, attachment });
+  },
+);
+
 publicRoutes.post('/api/v1/public/account-recovery', publicActionRateLimiter, (req, res) => {
   const state = getState();
-  const { applicantName, emailOrMobile, handwrittenApplicationSummary, identityDocRef } = req.body as {
+  const {
+    applicantName,
+    emailOrMobile,
+    mobile,
+    mobileVerificationToken,
+    handwrittenApplicationSummary,
+    identityDocRef,
+    attachmentTokens,
+  } = req.body as {
     applicantName?: unknown;
     emailOrMobile?: unknown;
+    mobile?: unknown;
+    mobileVerificationToken?: unknown;
     handwrittenApplicationSummary?: unknown;
     identityDocRef?: unknown;
+    attachmentTokens?: unknown;
   };
+  const rawContact = typeof mobile === 'string' && mobile.trim() ? mobile : emailOrMobile;
   if (
     typeof applicantName !== 'string' ||
-    typeof emailOrMobile !== 'string' ||
+    typeof rawContact !== 'string' ||
     typeof handwrittenApplicationSummary !== 'string' ||
     typeof identityDocRef !== 'string' ||
     !applicantName.trim() ||
-    !emailOrMobile.trim() ||
+    !rawContact.trim() ||
     !handwrittenApplicationSummary.trim() ||
     !identityDocRef.trim()
   ) {
     res.status(400).json({
-      error: 'All recovery fields including handwritten application summary and ID document reference are required.',
+      error: 'All recovery fields including mobile number, handwritten application summary, and ID document reference are required.',
     });
     return;
   }
+  const cleanMobile = rawContact.trim();
+  if (cleanMobile.includes('@')) {
+    res.status(400).json({
+      error: 'Please enter a valid mobile number (email addresses are not accepted here).',
+    });
+    return;
+  }
+  const normalizedMobile = normalizeMobileNumber(cleanMobile);
+  if (!normalizedMobile) {
+    res.status(400).json({
+      error: 'Enter a valid mobile number with country code (e.g. +8801711004821).',
+    });
+    return;
+  }
+  if (!verifyMobileVerificationProof(mobileVerificationToken, normalizedMobile, 'ACCOUNT_RECOVERY')) {
+    res.status(400).json({
+      error: 'Please verify your mobile number with the 6-digit OTP before submitting.',
+    });
+    return;
+  }
+
+  const verifiedAttachments: RecoveryAttachment[] = [];
+  if (attachmentTokens !== undefined) {
+    if (!Array.isArray(attachmentTokens)) {
+      res.status(400).json({ error: 'Invalid attachment reference list.' });
+      return;
+    }
+    if (attachmentTokens.length > MAX_RECOVERY_FILES_PER_REQUEST) {
+      res.status(400).json({
+        error: `You can attach up to ${MAX_RECOVERY_FILES_PER_REQUEST} files per recovery application.`,
+      });
+      return;
+    }
+    const seenIds = new Set<string>();
+    for (const token of attachmentTokens) {
+      const att = verifyRecoveryAttachmentProof(token, normalizedMobile);
+      if (!att) {
+        res.status(400).json({
+          error: 'One or more uploaded attachments are invalid or expired. Please re-attach your files and submit again.',
+        });
+        return;
+      }
+      const safePath = resolveSafeRecoveryAttachmentPath(att.storedName);
+      if (!safePath || !fs.existsSync(safePath)) {
+        res.status(400).json({
+          error: 'An uploaded attachment could not be found on the server. Please re-upload it.',
+        });
+        return;
+      }
+      if (!seenIds.has(att.id)) {
+        seenIds.add(att.id);
+        verifiedAttachments.push(att);
+      }
+    }
+  }
+
   const rec: AccountRecoveryRequest = {
     id: generateId('rec'),
     applicantName: applicantName.trim(),
-    emailOrMobile: emailOrMobile.trim(),
+    emailOrMobile: normalizedMobile,
     handwrittenApplicationSummary: handwrittenApplicationSummary.trim(),
     identityDocRef: identityDocRef.trim(),
+    ...(verifiedAttachments.length > 0 ? { attachments: verifiedAttachments } : {}),
     status: 'PENDING_REVIEW',
     createdAt: new Date().toISOString(),
   };
@@ -191,7 +364,9 @@ publicRoutes.post('/api/v1/public/account-recovery', publicActionRateLimiter, (r
     action: 'ACCOUNT_RECOVERY_SUBMITTED',
     targetType: 'RECOVERY',
     targetId: rec.id,
-    summary: `Submitted handwritten account recovery application for ${rec.emailOrMobile}.`,
+    summary: `Submitted handwritten account recovery application for ${rec.emailOrMobile}${
+      verifiedAttachments.length > 0 ? ` (${verifiedAttachments.length} attachment${verifiedAttachments.length > 1 ? 's' : ''})` : ''
+    }.`,
   });
   saveState(state);
   res.status(201).json({ recoveryRequest: rec });
@@ -309,12 +484,10 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
       ? body.product.trim()
       : '';
   const normalizedProductRef = rawProductRef.toLowerCase();
-  const product = state.products.find(
-    (p) =>
-      p.id.toLowerCase() === normalizedProductRef ||
-      p.slug.toLowerCase() === normalizedProductRef ||
-      p.name.toLowerCase() === normalizedProductRef,
-  );
+  const product =
+    state.products.find((p) => p.id.toLowerCase() === normalizedProductRef) ??
+    state.products.find((p) => p.slug.toLowerCase() === normalizedProductRef) ??
+    state.products.find((p) => p.name.toLowerCase() === normalizedProductRef);
   if (!product) {
     res.status(404).json({ error: 'Software product not found.' });
     return;
@@ -356,12 +529,47 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
   let authedUserId: string | null = null;
   let authedOrgId: string | undefined;
   let sessionExpired = false;
+  const buildSignedMeta = (extra: Record<string, unknown>, accountIdOverride?: string | null) => ({
+    serverTime: nowIso,
+    entitlementToken: signAppEntitlementToken({
+      productId: product.id,
+      machineId,
+      accountId: accountIdOverride !== undefined ? accountIdOverride : authedUserId,
+      issuedAt: nowIso,
+      ...extra,
+    }),
+  });
   const bearer = getBearerToken(req);
   if (bearer) {
     const tokenPayload = verifyAuthToken(bearer);
     if (tokenPayload && !state.revokedSessionIds.includes(tokenPayload.sessionId)) {
       const user = state.users.find((u) => u.id === tokenPayload.userId);
       if (user) {
+        if (user.status === 'SUSPENDED') {
+          const payload = buildAppEnforcementPayload({
+            status: 'FULL_LOCK',
+            productId: product.id,
+            productName: product.name,
+            primaryDomain: state.domainConfig.primaryDomain,
+            allowedOfflineFeatures: [],
+            reason: user.suspendedReason
+              ? `Account suspended: ${user.suspendedReason}`
+              : 'This account has been suspended by an administrator. Contact support to restore access.',
+          });
+          res.json({
+            unlocked: false,
+            accountRequired: false,
+            accountSuspended: true,
+            licenseKey: null,
+            licenseId: null,
+            productId: product.id,
+            productName: product.name,
+            machineId,
+            ...buildSignedMeta({ status: payload.status, unlocked: false }, user.id),
+            ...payload,
+          });
+          return;
+        }
         authedUser = user;
         authedUserId = user.id;
         if (user.organizationId) {
@@ -399,17 +607,6 @@ publicRoutes.post('/api/v1/app-client/check', appClientCheckRateLimiter, (req, r
       t.productId === product.id &&
       (t.machineId === machineId || (t.seenMachineIds?.includes(machineId) ?? false)),
   );
-
-  const buildSignedMeta = (extra: Record<string, unknown>) => ({
-    serverTime: nowIso,
-    entitlementToken: signAppEntitlementToken({
-      productId: product.id,
-      machineId,
-      accountId: authedUserId,
-      issuedAt: nowIso,
-      ...extra,
-    }),
-  });
 
   if (licenseKeyInput && !matchedLicense) {
     if (machineTrial) {
